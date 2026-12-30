@@ -28,6 +28,12 @@ data class Option(val text: String, val right: Boolean, val why: String)
 data class Ask(override val id: String, val q: String, val options: List<Option>, val concept: String?) : Gate { val multi get() = options.count { it.right } > 1 }
 /** Options are shown in an order that depends only on the question, so that the place of the right one says nothing. Answers are stored by their place in the file. */
 fun order(q: Ask): List<Int> { var h = 1125899906842597L; for (c in q.id + q.q) h = 31 * h + c.code; return q.options.indices.shuffled(kotlin.random.Random(h)) }
+fun human(x: Double): String { val a = kotlin.math.abs(x); fun f(v: Double) = if (v >= 100 || v == Math.rint(v)) "%.0f".format(java.util.Locale.ROOT, v) else "%.3g".format(java.util.Locale.ROOT, v).let { if ('.' in it) it.trimEnd('0').trimEnd('.') else it }
+    return when { a >= 1e15 -> f(x / 1e15) + " quadrillion"; a >= 1e12 -> f(x / 1e12) + " trillion"; a >= 1e9 -> f(x / 1e9) + " billion"; a >= 1e6 -> f(x / 1e6) + " million"; a >= 10_000 -> "%,.0f".format(java.util.Locale.ROOT, x); a >= .01 || a == 0.0 -> f(x); else -> "%.2g".format(java.util.Locale.ROOT, x) } }
+/** Four numbers to choose from: the answer, and three that are off by a mistake people make, such as a factor of ten or a forgotten doubling. Always in rising order. */
+fun choices(q: Num): List<Double> { var h = 7L; for (c in q.id + q.q) h = 31 * h + c.code; val r = kotlin.random.Random(h); val a = q.answer; val whole = a == Math.rint(a) && Math.abs(a) < 1e15; val below = r.nextInt(4); val room = kotlin.math.max(1.6, 1 + 3 * q.tol)
+    fun side(up: Boolean, n: Int): List<Double> { val f = listOf(2.0, 5.0, 10.0, 25.0, 100.0).map { if (it < room) room else it }; return f.map { if (up) a * it else a / it }.map { if (whole && Math.abs(it) >= 1) Math.rint(it) else it }.filter { Math.abs(it - a) > Math.abs(a) * q.tol * 1.5 && !(whole && Math.abs(it) < 1) && !(q.unit.startsWith("%") && it > 100) }.distinct().take(n) }
+    val lo = side(false, below); val hi = side(true, 3 - lo.size); val more = if (lo.size + hi.size < 3) side(false, 3 - hi.size) else lo; return (more + hi + a).distinct().sorted() }
 data class Num(override val id: String, val q: String, val answer: Double, val tol: Double, val unit: String, val why: String, val concept: String?) : Gate
 data class Write(override val id: String, val prompt: String, val points: List<String>) : Gate
 data class Probe(val name: String, val cost: Int, val finding: String, val useful: Boolean)

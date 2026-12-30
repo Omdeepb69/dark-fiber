@@ -69,10 +69,24 @@ find("Start from the beginning", wait=60); picture("welcome")
 tap("Start from the beginning")
 if find("If you have", wait=4, need=False): tap("Start")
 find("Everything waits for memory"); picture("lesson")
-for _ in range(4):   # large text pushes the answers below the edge
-    if find("Two to three years", wait=1, need=False) and find("Commit", wait=1, need=False): break
-    sh(f"input swipe {W // 2} {H * 3 // 4} {W // 2} {H // 2} 400"); time.sleep(1)
-tap("Two to three years"); tap("Commit"); find("80 million nanoseconds"); picture("answered")
+def answer(option, then):
+    """What a reader does: follow the bar at the bottom, see the options, choose, commit, read why."""
+    for _ in range(5):
+        bar = find("A question is waiting", wait=1, need=False) or find("Choose your answer", wait=1, need=False)
+        if not bar: break
+        sh(f"input tap {W // 2} {(bar[1] + bar[3]) // 2}"); time.sleep(1.5)
+    b = find(option)
+    if b[3] > H * .93: raise SystemExit(f"{option!r} is off the screen")
+    picture("options"); tap(option)
+    for _ in range(3):
+        c = find("Commit", wait=1, need=False)
+        if c and c[3] < H * .95: break
+        sh(f"input swipe {W // 2} {H * 3 // 4} {W // 2} {H // 2} 400"); time.sleep(1)
+    tap("Commit"); find(then)
+
+
+answer("Two to three years", "80 million nanoseconds"); answer("1380", "1,380 ms"); answer("Down the columns", "Each step lands")
+picture("answered")
 
 sh(f"am force-stop {APP}"); launch(); find("Continue"); picture("progress-kept")
 for tab, there in ("Cable", "lessons lit"), ("Papers", "38 papers"), ("Defend", "Interviews"), ("Lab", "Open the bench"):

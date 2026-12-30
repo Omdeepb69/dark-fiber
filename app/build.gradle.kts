@@ -17,7 +17,7 @@ android {
         applicationId = "dev.darkfiber"
         minSdk = 26
         targetSdk = 36
-        versionName = "1.0.0"
+        versionName = "1.0.1"
         // 1.2.3 becomes 10203, so that a release needs one change only.
         versionCode = versionName!!.split(".").map { it.toInt() }.let { (a, b, c) -> a * 10000 + b * 100 + c }
     }
