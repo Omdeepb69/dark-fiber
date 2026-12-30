@@ -20,7 +20,7 @@ That is the ladder. The numbers below are orders of magnitude {latency}. Hardwar
 
 Two rungs matter most when you design services. Inside one data centre, a network round trip costs about as much as a few SSD reads. Across an ocean, it costs more than everything else you will do for that request put together.
 
-::num unit="round trips" tol=0.1 concept=latency-ladder
+::num unit=ms tol=0.1 concept=latency-ladder
 A page is built by a server in Virginia that queries a database in Singapore, 230 ms away and back. The code makes 6 queries, one after another. How many milliseconds go to distance alone?
 = 1380
 6 × 230 ms = 1,380 ms. No faster database and no faster language can help. Send the six questions together and it is 230 ms; move the data near the code and it is about 3 ms.

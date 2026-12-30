@@ -92,7 +92,7 @@ Tracing everything is expensive. So you **sample**. Deciding at the start is che
 
 ## The label that costs a fortune
 
-::num unit=series tol=0.02 concept=cardinality
+::num unit="million series" tol=0.02 concept=cardinality
 A metric for latency has the labels route (50), status (5), region (4) and server (100). Someone adds user_id, with 20,000 users. How many *million* time series are possible?
 = 2000
 50 × 5 × 4 × 100 = 100,000, which is fine. Times 20,000 is 2 billion. Each one takes memory. This is **cardinality**, and it is the most common way to kill a monitoring system. Who it was belongs in traces and logs.

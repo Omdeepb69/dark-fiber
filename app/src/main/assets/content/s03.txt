@@ -3,7 +3,6 @@ title: From a drawing to a running system
 strand: 3
 min: 10
 teaches: covise-canvas, covise-generate
-needs: balancer
 goal: Draw six blocks and get a system that starts.
 ---
 Most architecture diagrams are wrong within a month. Somebody drew them, somebody else changed the code, and the two never spoke again. Covise starts from the other end: the diagram *is* the system. You draw it in VS Code, and it writes the services, the Dockerfiles, the gateway's configuration and the `docker-compose.yml` that runs them all {covise}.
