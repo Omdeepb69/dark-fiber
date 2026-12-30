@@ -66,7 +66,7 @@ def launch(): sh(f"am start -W -n {APP}/.MainActivity"); time.sleep(3)
 W, H = map(int, re.findall(r"(\d+)x(\d+)", sh("wm size"))[-1])
 adb("logcat", "-b", "crash", "-c"); sh(f"pm clear {APP}"); launch()
 find("Build your first system", wait=60); picture("welcome")
-tap("Build your first system"); find("Draw it"); picture("project"); sh("input keyevent 4"); time.sleep(1)
+tap("Build your first system"); find("You build a small list"); picture("project"); sh("input keyevent 4"); time.sleep(1)
 find("The Covise handbook"); picture("handbook")
 
 # Covise's own canvas, in the browser that Android brings along.
@@ -106,7 +106,7 @@ picture("answered")
 
 sh(f"am force-stop {APP}"); launch(); tap("Today"); find("Continue"); picture("progress-kept")
 tap("Theory"); find("lessons lit"); picture("theory"); tap("Papers"); find("38 papers"); picture("papers"); sh("input keyevent 4"); time.sleep(1)
-tap("Lab"); find("Open the canvas"); picture("lab"); tap("Interviews"); find("How they built it"); picture("defend"); sh("input keyevent 4"); time.sleep(1)
+tap("Lab"); find("Open the canvas"); picture("lab"); tap("Interviews"); find("Make the call"); picture("defend"); sh("input keyevent 4"); time.sleep(1)
 tap("Python pad"); find("Run"); tap("Run"); find("63% of requests"); picture("python")
 sh("input keyevent 4"); time.sleep(1)
 tap("The simple bench"); find("Requests per second"); tap("Run"); time.sleep(8); picture("bench")

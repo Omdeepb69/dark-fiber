@@ -34,6 +34,16 @@ The kinds are `lesson`, `paper`, `case`, `incident` and `interview`. Ideas are d
 
 Other blocks: `arch`, `seq`, `table`, `math`, `code`, `run`, `note`, `sim`, `task`, `mission`, `write`, `clarify`, `investigate`. Look for one in an existing page and copy it.
 
+## The handbook
+
+`h1.txt` to `h4.txt` hold a `node` for each block (its id is `n-` and the type) and a `guide` for each tool. `pr1.txt` holds a `project`. Readers can open all of it at any time.
+
+A `node` needs the headings *What it does*, *What it expects*, *When it goes wrong*, *Leave it out when* and *Practice*, and a table of what it takes in and gives back. `demo: worker>kafka` names the connection that **Watch it work** opens, `send:` the request, and `steps:` what to try, divided by `|`. Settings and neighbours come from Covise and are added by the app.
+
+`[a block](block:redis)` links to a block. `::canvas id=first name="…" title="…"` opens the canvas with the steps that follow. `::check first` looks at the design with that id: each line is a rule and a sentence, for example `link nginx fastapi-service :: The gateway is connected to the service`.
+
+`links.tsv` is written by `studio/pairs.ts`. Do not edit it by hand.
+
 ## Rules
 
 - A wrong option is a mistake a sensible person could make, about as long as the right one. Its explanation says what is wrong with it.
