@@ -161,4 +161,4 @@ All lessons are plain text in [`app/src/main/assets/content`](app/src/main/asset
 
 ## License
 
-[MIT](LICENSE). The typefaces Archivo, Literata and M PLUS 1 Code are included under the SIL Open Font License; see [docs/licenses](docs/licenses).
+[MIT](LICENSE). The typefaces Archivo, Literata and M PLUS Code Latin are included under the SIL Open Font License; see [docs/licenses](docs/licenses).

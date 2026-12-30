@@ -1,6 +1,7 @@
 package dev.darkfiber.ui
 
 import android.app.Activity
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -27,6 +28,13 @@ import androidx.core.view.WindowCompat
 
 val LocalApp = staticCompositionLocalOf<AppState> { error("no app") }
 
+/** False for a screen that is sliding away. */
+val LocalInFront = compositionLocalOf { true }
+/** Icons of the status bar that can be read on [behind]. */
+@Composable fun BarIcons(behind: Color) { val view = LocalView.current; val c = LocalContext.current; if (LocalInFront.current && !view.isInEditMode) { val light = behind.luminance() > .4f; LaunchedEffect(light) { (c as? Activity)?.window?.let { WindowCompat.getInsetsController(it, view).isAppearanceLightStatusBars = light } } } }
+/** Covers what scrolls under the status bar, so that the time never lies on top of a sentence. Goes last into a Box around the screen. */
+@Composable fun BarStrip(color: Color) { BarIcons(color); Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(color)) }
+
 /** The strand a screen belongs to; it decides the colour of everything on it. */
 fun strandOf(a: AppState, r: Route): Strand = when (r) { is Route.Read -> strand(a.lib.docOf[r.id]?.strand ?: 1); is Route.Mission -> strand(a.lib.missionOf[r.id]?.strand ?: 5); is Route.Task -> strand(a.lib.taskOf[r.id]?.strand ?: 1); is Route.Sim -> strand(SIMS[r.id]?.strand ?: 1); Route.Bench -> strand(3); Route.Now, Route.Welcome -> strand(a.me.nextLessons().firstOrNull()?.strand ?: 12); Route.Map -> strand(8); Route.Lab, Route.Pad -> strand(3); Route.Papers -> strand(6); Route.Defend, is Route.Estimate -> strand(7); is Route.Index -> strand(when (r.what) { "incidents", "cases", "interviews", "estimates" -> 7; else -> 3 }); else -> strand(1) }
 
@@ -34,17 +42,15 @@ fun strandOf(a: AppState, r: Route): Strand = when (r) { is Route.Read -> strand
     val dark = when (a.theme) { "light" -> false; "dark" -> true; else -> isSystemInDarkTheme() }; val r = a.nav.top; val c = LocalContext.current; val motion = !a.motionOff
     CompositionLocalProvider(LocalApp provides a, LocalMotion provides motion) {
         BackHandler(a.nav.stack.size > 1) { a.nav.back() }; val saved = rememberSaveableStateHolder(); val shell = inkFor(strandOf(a, r), dark)
-        CompositionLocalProvider(LocalInk provides shell) { Column(Modifier.fillMaxSize().background(shell.paper)) {
+        CompositionLocalProvider(LocalInk provides shell) { Column(Modifier.fillMaxSize().background(shell.paper).windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))) {
             Box(Modifier.weight(1f)) { AnimatedContent(r, transitionSpec = { val f = a.nav.forward; val tabs = targetState in Route.tabs.map { it.first } && initialState in Route.tabs.map { it.first }
                 if (!motion) fadeIn(snap()) togetherWith fadeOut(snap()) else if (tabs) fadeIn(tween(140)) togetherWith fadeOut(tween(90)) else (slideInHorizontally(tween(240, easing = LinearOutSlowInEasing)) { if (f) it / 5 else -it / 5 } + fadeIn(tween(170))) togetherWith (slideOutHorizontally(tween(200)) { if (f) -it / 8 else it / 8 } + fadeOut(tween(110))) }, contentKey = { it.key }, label = "screen") { route ->
-                saved.SaveableStateProvider(route.key) { CompositionLocalProvider(LocalInk provides inkFor(strandOf(a, route), dark)) { Box(Modifier.fillMaxSize().background(LocalInk.current.paper)) { Screen(a, route) } } } }
+                saved.SaveableStateProvider(route.key) { CompositionLocalProvider(LocalInk provides inkFor(strandOf(a, route), dark), LocalInFront provides (route.key == r.key)) { Box(Modifier.fillMaxSize().background(LocalInk.current.paper)) { Screen(a, route) } } } }
                 PeekSheet(a) }
             if (r in Route.tabs.map { it.first }) Tabs(a, r) } } }
-    val view = LocalView.current; val lightBars = topColor(a, r, dark).luminance() > .4f
-    if (!view.isInEditMode) SideEffect { (c as? Activity)?.window?.let { w -> WindowCompat.getInsetsController(w, view).apply { isAppearanceLightStatusBars = lightBars; isAppearanceLightNavigationBars = !dark && r != Route.Map } } }
+    val view = LocalView.current; val lightNav = !dark && r != Route.Map
+    if (!view.isInEditMode) SideEffect { (c as? Activity)?.window?.let { w -> WindowCompat.getInsetsController(w, view).isAppearanceLightNavigationBars = lightNav; /* newer Androids shade the bar themselves */ @Suppress("DEPRECATION") if (Build.VERSION.SDK_INT < 29) w.navigationBarColor = if (lightNav) 0xE6FFFFFF.toInt() else 0xCC0B0B0C.toInt() } }
 }
-/** What lies behind the status bar, so that its icons stay readable. */
-private fun topColor(a: AppState, r: Route, dark: Boolean): Color = when (r) { Route.Map -> Color.Black; is Route.Read, Route.Now, Route.Welcome, is Route.Mission, is Route.Task, is Route.Sim, Route.Defend, Route.Lab -> strandOf(a, r).color; else -> inkFor(strandOf(a, r), dark).paper }
 
 @Composable private fun Tabs(a: AppState, r: Route) { val k = if (r == Route.Map) inkFor(strand(8), true) else LocalInk.current; val bg = if (r == Route.Map) Color(0xFF0B0B0C) else k.paper
     Column(Modifier.fillMaxWidth().background(bg)) { Hair(color = k.hair); Row(Modifier.navigationBarsPadding().fillMaxWidth().height(58.dp).padding(horizontal = 8.dp)) { for ((t, n) in Route.tabs) { val on = t == r

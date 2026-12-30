@@ -36,11 +36,11 @@ import kotlinx.coroutines.withContext
 @Composable fun ReadScreen(a: AppState, id: String) { val d = a.lib.docOf[id]; if (d == null) { Column(Modifier.statusBarsPadding().padding(EDGE)) { H("This page does not exist"); Link("Go back") { a.nav.back() } }; return }
     a.tick; val k = LocalInk.current; val shown = remember(a.tick, id) { val i = d.blocks.indexOfFirst { it is Gate && it.id !in a.me.answers }; if (i < 0) d.blocks.size else i + 1 }; val open = shown < d.blocks.size || d.blocks.lastOrNull().let { it is Gate && it.id !in a.me.answers }
     val st = rememberLazyListState(); val scope = rememberCoroutineScope(); val rail = Modifier
-    LazyColumn(Modifier.fillMaxSize().imePadding(), st, horizontalAlignment = Alignment.CenterHorizontally) {
+    Box(Modifier.fillMaxSize()) { LazyColumn(Modifier.fillMaxSize().imePadding(), st, horizontalAlignment = Alignment.CenterHorizontally) {
         item(key = "top") { Opener(a, d) }
         items(shown, key = { it }) { i -> val b = d.blocks[i]; Railed(k, lit = b !is Gate || b.id in a.me.answers, bead = b is Gate, first = i == 0) { BlockView(a, d, b) } }
         item(key = "end") { if (!open) End(a, d) else Box(Modifier.height(72.dp).navigationBarsPadding()) }
-    } }
+    }; BarStrip(strand(d.strand).color) } }
 
 @Composable private fun Railed(k: Ink, lit: Boolean, bead: Boolean, first: Boolean, c: @Composable () -> Unit) = Box(Modifier.fillMaxWidth(), Alignment.TopCenter) { Box(Modifier.widthIn(max = 680.dp).fillMaxWidth().drawBehind { val x = 9.dp.toPx(); val y = 34.dp.toPx(); val w = 3.dp.toPx(); if (lit) drawRect(k.accent, Offset(x - w / 2, 0f), Size(w, size.height)) else { drawRect(k.accent, Offset(x - w / 2, 0f), Size(w, y)); drawRect(k.hair, Offset(x - w / 2, y), Size(w, size.height - y)) }
         if (bead) { drawCircle(k.paper, 7.dp.toPx(), Offset(x, y)); if (lit) drawCircle(k.accent, 6.dp.toPx(), Offset(x, y)) else drawCircle(k.accent, 5.5.dp.toPx(), Offset(x, y), style = Stroke(2.5.dp.toPx())) } }.padding(start = 26.dp, end = EDGE)) { c() } }

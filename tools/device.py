@@ -63,6 +63,7 @@ def crash():
 def launch(): sh(f"am start -W -n {APP}/.MainActivity"); time.sleep(3)
 
 
+W, H = map(int, re.findall(r"(\d+)x(\d+)", sh("wm size"))[-1])
 adb("logcat", "-b", "crash", "-c"); sh(f"pm clear {APP}"); launch()
 find("Start from the beginning", wait=60); picture("welcome")
 tap("Start from the beginning")
@@ -70,7 +71,7 @@ if find("If you have", wait=4, need=False): tap("Start")
 find("Everything waits for memory"); picture("lesson")
 for _ in range(4):   # large text pushes the answers below the edge
     if find("Two to three years", wait=1, need=False) and find("Commit", wait=1, need=False): break
-    w, h = map(int, re.findall(r"(\d+)x(\d+)", sh("wm size"))[-1]); sh(f"input swipe {w // 2} {h * 3 // 4} {w // 2} {h // 2} 400"); time.sleep(1)
+    sh(f"input swipe {W // 2} {H * 3 // 4} {W // 2} {H // 2} 400"); time.sleep(1)
 tap("Two to three years"); tap("Commit"); find("80 million nanoseconds"); picture("answered")
 
 sh(f"am force-stop {APP}"); launch(); find("Continue"); picture("progress-kept")
@@ -80,9 +81,17 @@ tap("Python pad"); find("Run"); tap("Run"); find("63% of requests"); picture("py
 sh("input keyevent 4"); time.sleep(1)
 tap("Open the bench"); find("Requests per second"); tap("Run"); time.sleep(8); picture("bench")
 sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(3); picture("bench-landscape")
-sh("settings put system user_rotation 0"); time.sleep(2); crash()
+sh("settings put system user_rotation 0"); time.sleep(2); sh("input keyevent 4"); time.sleep(1); tap("Papers"); tap("Lamport clocks"); find("In 1978")
+sh(f"input swipe {W // 2} {H * 3 // 4} {W // 2} {H // 4} 300"); time.sleep(2); picture("scrolled"); crash()
 
-m = sh(f"monkey -p {APP} -s 12 --throttle 60 --pct-syskeys 0 --pct-appswitch 0 --pct-majornav 5 -v 4000 2>&1")
-open(f"{OUT}/monkey.txt", "w").write(m); picture("after-monkey"); crash()
-if "Events injected: 4000" not in m or "ANR in" in m or "CRASH" in m: print(m[-3000:]); raise SystemExit("random taps stopped the app")
-launch(); find("Now"); crash(); print("everything held")
+# A random swipe from the edge can leave the app, so it is brought back every 250 events.
+inside = 0
+for seed in range(16):
+    m = sh(f"monkey -p {APP} -s {seed} --throttle 40 --pct-syskeys 0 --pct-appswitch 0 --pct-majornav 4 -v 250 2>&1")
+    open(f"{OUT}/monkey.txt", "a").write(m); crash()
+    if "Events injected: 250" not in m or "ANR in" in m or "CRASH" in m: print(m[-3000:]); raise SystemExit("random taps stopped the app")
+    inside += APP in sh("dumpsys window | grep mCurrentFocus")
+    if seed % 5 == 0: picture(f"random-{seed}")
+    launch()
+print(f"still in the app after {inside} of 16 rounds of random taps")
+sh(f"am force-stop {APP}"); launch(); find("Papers"); crash(); print("everything held")
