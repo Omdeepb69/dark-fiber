@@ -1,0 +1,177 @@
+=== project pr-first
+title: Your first system
+goal: Three blocks, a running system, and three accidents. First on the phone, then for real.
+strand: 3
+min: 40
+teaches: covise-canvas
+---
+You build a small list that any number of people can use at the same time. You can add an item and read all of them. It is boring on purpose, because everything interesting happens around it: who answers, where the data is, and what is left after a crash.
+
+::arch
+# One door, two copies of your code, and one place that remembers.
+gateway nginx 1,0
+api fastapi-service 1,1
+db postgres 1,2
+gateway -> api -> db
+::
+
+## 1. Draw it
+
+Open an empty canvas. Add a [gateway](block:nginx), a [FastAPI service](block:fastapi-service) and a [PostgreSQL](block:postgres). Connect the gateway to the service, and the service to the database. Leave the settings as they are.
+
+::canvas id=first name="My first system" title="Draw your first system"
+- Open Blocks and tap Nginx gateway, FastAPI service and PostgreSQL. They get the names gateway, api and db.
+- Drag from the edge of gateway to api. Then from api to db. While you drag, the blocks that can be reached light up.
+- Try to connect gateway to db as well, and read why it is refused.
+- Open Review at the top. There should be no error.
+- Go back to the handbook and let the app check it.
+::
+
+::check first
+block nginx :: A gateway, so that somebody can come in
+block fastapi-service :: A service for your code
+block postgres :: A database that remembers
+link nginx fastapi-service :: The gateway is connected to the service
+link fastapi-service postgres :: The service is connected to the database
+set fastapi-service replicas 2 :: The service runs at least twice
+clean :: The review has no errors
+::
+
+::ask covise-canvas
+The gateway cannot be connected to the database. What would happen if it could?
+- It would be faster, because the service in the middle takes time :: It would save a few milliseconds.
++ Anyone on the internet could talk to your database :: The gateway passes on what comes in. Your rules about who may do what are in the service, and they would be skipped.
+- Nothing, since the database asks for a password :: Then a single password would be all that protects it.
+::
+
+## 2. Run it on the phone
+
+Press **Run**. Then press **Send**, choose `POST /items` and send one. Go through the steps, and look for these three moments:
+
+1. The gateway chooses one of two copies.
+2. The service writes a row, and the database gives it a number.
+3. The answer goes back the same way, with 201.
+
+Now send `GET /items`. Tap **db** and open **Inside**. The item is there. Tap **api** and open Inside as well. There is nothing of yours in it. The service has already forgotten you.
+
+## 3. Generate it on the computer
+
+You need [VS Code](covise-canvas), Docker, and the Covise extension. The README of Covise says how to install it. Make an empty folder, open it, and run **Covise: New System**. Draw the same three blocks, or share the file from the phone: in the list of designs choose **Text**, then share.
+
+Press **Generate**. Open two files and find what you have drawn:
+
+::code nginx
+# infra/gateway/nginx.conf
+upstream up_api {
+    least_conn;
+    server api:8000 resolve max_fails=3 fail_timeout=10s;
+}
+::
+
+That is your first arrow. `least_conn` is the rule for choosing a copy. The second arrow is a parameter in `services/api/app/routes.py`:
+
+::code python
+@router.post("/items", status_code=status.HTTP_201_CREATED)
+async def create_item(body: ItemIn, session: DbSession) -> ItemOut:
+    item = Item(name=body.name)
+    session.add(item)
+    await session.commit()
+    await session.refresh(item)
+    return ItemOut.model_validate(item)
+::
+
+`DbSession` exists because you drew a connection to a block called `db`.
+
+## 4. Run it for real
+
+Press **Run**. The first time Docker has to build, which takes a few minutes. Then open a terminal:
+
+::code sh
+curl -i localhost:8080/items \
+  -H 'content-type: application/json' \
+  -d '{"name":"Red kettle"}'
+::
+
+::code text
+HTTP/1.1 201 Created
+{"id":1,"name":"Red kettle","created_at":"2026-12-30T18:29:59.554710Z"}
+::
+
+That is the output of a real run, and yours will look the same with another date. Now send an empty name. You get 422 and a sentence about what is wrong. You did not write that check. It comes from `min_length=1` in the class `ItemIn`.
+
+## 5. Accident one: a copy dies
+
+Before you do it, say what you expect. There are two copies, and you kill one of them.
+
+::code sh
+docker kill $(docker compose ps -q api | head -1)
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do
+  curl -s -o /dev/null -w '%{http_code} ' localhost:8080/items
+done
+::
+
+::code text
+200 504 200 504 200 504 200 200 200 200 200 200
+::
+
+I did this twice. The first time three requests failed, as you see here. The second time it was only one. Each of them waited two seconds first.
+
+::ask health-check
+A few requests failed, and after that none. What happened?
+- The dead copy was started again after a few seconds :: It is still dead. `docker compose ps -a` shows it as exited.
++ The gateway found out by itself :: Requests that went to the dead copy waited 2 seconds for a connection and failed. The gateway asks for the list of copies every 5 seconds, and the dead one is no longer on it. If it fails three times before that (`max_fails=3`), it is left alone for 10 seconds.
+- The gateway sent the last requests twice, once to each of the copies, to be on the safe side :: It never does that. It chooses one.
+::
+
+So two copies are not quite enough for “nobody notices”. They are enough for “nearly nobody, for a few seconds”. On the phone you see the same: open **Break**, crash a copy, and send several requests one after the other.
+
+## 6. Accident two: the database stops
+
+::code sh
+docker compose stop db
+curl -w ' %{http_code}\n' localhost:8080/items
+curl -w ' %{http_code}\n' localhost:8080/
+docker compose start db
+::
+
+::code text
+Internal Server Error 500
+{"service":"api","status":"ok"} 200
+::
+
+The first address needs the database and fails at once. The second one does not need it, and works. Two copies of the service do not help here, as both of them need the same database. After `start`, the same request works again, and you did not have to restart the service.
+
+## 7. Accident three: everything is thrown away
+
+::code sh
+docker compose down        # removes all containers
+docker compose up -d
+curl localhost:8080/items
+::
+
+The item is still there. The containers are new, but the data lies in a *volume*, which is a folder that Docker keeps outside of them. With `docker compose down -v` the volume goes too, and the list is `[]`.
+
+::ask durability
+Where in your drawing can you see that the data survives?
++ In the block db: it is the only one that keeps anything :: The gateway and the service can be thrown away and made again at any time. That is why you can have several of them, and why the database deserves the most care.
+- In the arrow between api and db :: The arrow is a connection. It carries data and keeps none.
+- In api, because the class `Item` that describes the table is written there :: It describes what a row looks like. The rows are somewhere else.
+::
+
+## 8. Now change something
+
+Try each of these on the phone first, and say beforehand what you expect.
+
+- Set the replicas of api to 1 and crash it.
+- Pause the database instead of stopping it. Compare how long you wait.
+- Set the pool of the connection to 1, and choose 80 requests a second under **Traffic**.
+- Turn on the cache of the gateway. Add an item, and read the list at once. What is missing?
+
+::ask caching
+With the cache of the gateway on, you add an item and it is not in the list. Why?
+- The database has not yet written the row :: You got 201, so it is written.
++ The gateway still has the old list :: It keeps an answer for 30 seconds and does not ask anyone in that time. This is fine for a public list, and wrong for a page about you.
+- Both copies of the service have their own list, and you have been sent to the other one :: They keep nothing. Both ask the same database.
+::
+
+You have now drawn, generated, run and broken a system. The next steps are in [Watch the requests go by](doc:covise-live), or go on to any [block](block:redis) that makes you curious and press **Watch it work**.

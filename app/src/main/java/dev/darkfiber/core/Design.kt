@@ -129,3 +129,13 @@ object Layout {
         for ((_, ns) in rows) for (c in ns.chunked(3)) { c.forEachIndexed { i, n -> pos[n.id] = (when (c.size) { 1 -> 1f; 2 -> if (i == 0) .5f else 1.5f; else -> i.toFloat() }) to y.toFloat() }; y++ }
         return d.copy(nodes = d.nodes.map { it.copy(x = pos[it.id]!!.first, y = pos[it.id]!!.second) }) }
 }
+
+/** The rules of a `::check` block. Each one is "block type [how many]", "link from to", "set type key least" or "clean". */
+object DesignCheck {
+    fun holds(rule: String, d: Design, cat: Catalog): Boolean { val p = rule.split(' '); val m = Model(d, cat); return when (p[0]) {
+        "block" -> d.nodes.count { it.type == p[1] } >= (p.getOrNull(2)?.toInt() ?: 1)
+        "link" -> d.edges.any { d.type(it.from) == p[1] && d.type(it.to) == p[2] }
+        "set" -> d.nodes.any { it.type == p[1] && (m.i(it, p[2]) >= p[3].toInt()) }
+        "clean" -> Lint.run(m).none { it.severity == "error" }
+        else -> error("unknown rule $rule") } }
+}

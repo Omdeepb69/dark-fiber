@@ -1,0 +1,11 @@
+import { createRoot } from "react-dom/client";
+import "@xyflow/react/dist/base.css";
+import "@covise/webview/src/styles/tokens.css";
+import "@covise/webview/src/styles/app.css";
+import "@covise/webview/src/styles/live.css";
+import "./studio.css";
+import { shell } from "./shell";
+import { Studio } from "./phone";
+(globalThis as any).__down = innerHeight > innerWidth; (globalThis as any).__touch = true;
+document.body.classList.add(shell.dark() ? "vscode-dark" : "vscode-light");
+createRoot(document.getElementById("root")!).render(<Studio />);

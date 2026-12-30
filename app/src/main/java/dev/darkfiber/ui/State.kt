@@ -7,19 +7,21 @@ import dev.darkfiber.core.*
 import java.io.File
 
 sealed interface Route { val key: String
+    /** The handbook, which is the first page. */
+    data object Book : Route { override val key = "book" }; data object Canvas : Route { override val key = "canvas" }; data class Node(val type: String) : Route { override val key = "node:$type" }; data class Joined(val from: String, val to: String) : Route { override val key = "joined:$from>$to" }
     data object Now : Route { override val key = "now" }; data object Map : Route { override val key = "map" }; data object Lab : Route { override val key = "lab" }; data object Papers : Route { override val key = "papers" }; data object Defend : Route { override val key = "defend" }
     data class Read(val id: String) : Route { override val key = "read:$id" }; data class Mission(val id: String) : Route { override val key = "mission:$id" }; data class Task(val id: String) : Route { override val key = "task:$id" }; data class Sim(val id: String) : Route { override val key = "sim:$id" }
     data class Index(val what: String) : Route { override val key = "index:$what" }; data object Bench : Route { override val key = "bench" }; data object Review : Route { override val key = "review" }; data object You : Route { override val key = "you" }; data object Welcome : Route { override val key = "welcome" }; data object Place : Route { override val key = "place" }; data object Search : Route { override val key = "search" }; data object Pad : Route { override val key = "pad" }; data class Estimate(val id: String) : Route { override val key = "est:$id" }
-    companion object { val tabs = listOf(Now to "Now", Map to "Cable", Lab to "Lab", Papers to "Papers", Defend to "Defend")
-        fun of(k: String): Route? { val a = k.substringAfter(':', ""); return when (k.substringBefore(':')) { "now" -> Now; "map" -> Map; "lab" -> Lab; "papers" -> Papers; "defend" -> Defend; "read" -> Read(a); "mission" -> Mission(a); "task" -> Task(a); "sim" -> Sim(a); "index" -> Index(a); "bench" -> Bench; "review" -> Review; "you" -> You; "welcome" -> Welcome; "place" -> Place; "search" -> Search; "pad" -> Pad; "est" -> Estimate(a); else -> null } } } }
+    companion object { val tabs = listOf(Book to "Handbook", Canvas to "Canvas", Now to "Today", Map to "Theory", Lab to "Lab")
+        fun of(k: String): Route? { val a = k.substringAfter(':', ""); return when (k.substringBefore(':')) { "book" -> Book; "canvas" -> Canvas; "node" -> Node(a); "joined" -> Joined(a.substringBefore('>'), a.substringAfter('>')); "now" -> Now; "map" -> Map; "lab" -> Lab; "papers" -> Papers; "defend" -> Defend; "read" -> Read(a); "mission" -> Mission(a); "task" -> Task(a); "sim" -> Sim(a); "index" -> Index(a); "bench" -> Bench; "review" -> Review; "you" -> You; "welcome" -> Welcome; "place" -> Place; "search" -> Search; "pad" -> Pad; "est" -> Estimate(a); else -> null } } } }
 
-class Nav { val stack = mutableStateListOf<Route>(Route.Now); var forward by mutableStateOf(true); private set
-    val top get() = stack.last(); val tab get() = Route.tabs.map { it.first }.lastOrNull { it in stack } ?: Route.Now
+class Nav { val stack = mutableStateListOf<Route>(Route.Book); var forward by mutableStateOf(true); private set
+    val top get() = stack.last(); val tab get() = Route.tabs.map { it.first }.lastOrNull { it in stack } ?: Route.Book
     fun go(r: Route) { if (top == r) return; forward = true; stack += r }
     fun swap(r: Route) { forward = true; stack[stack.size - 1] = r }
-    fun tab(r: Route) { forward = true; stack.clear(); if (r != Route.Now) stack += Route.Now; stack += r }
+    fun tab(r: Route) { forward = true; stack.clear(); if (r != Route.Book) stack += Route.Book; stack += r }
     fun back(): Boolean { if (stack.size <= 1) return false; forward = false; stack.removeAt(stack.size - 1); return true }
-    fun home() { forward = false; stack.clear(); stack += Route.Now }
+    fun home() { forward = false; stack.clear(); stack += Route.Book }
     fun save() = stack.map { it.key }
     fun restore(l: List<String>) { val r = l.mapNotNull { Route.of(it) }; if (r.isNotEmpty()) { stack.clear(); stack += r } } }
 
@@ -37,6 +39,7 @@ class Store(private val dir: File) { private val log = File(dir, "log.tsv")
     fun wipe() { log.delete(); File(dir, "text").deleteRecursively() } }
 
 class AppState(val lib: Library, val cat: Catalog, val store: Store, private val clock: () -> Long = System::currentTimeMillis, val motionOff: Boolean = false) {
+    val joins by lazy { Joins(lib.links, cat) }
     val nav = Nav(); var tick by mutableIntStateOf(0); private set
     private var learner by mutableStateOf(fresh())
     /** Whoever reads this while drawing is drawn again when something is learned. */
@@ -50,7 +53,7 @@ class AppState(val lib: Library, val cat: Catalog, val store: Store, private val
     var sheet by mutableStateOf<Peek?>(null)
     /** The design open on the free bench, so that leaving the screen does not lose it. */
     var design by mutableStateOf<Design?>(null)
-    fun open(d: Doc) = nav.go(Route.Read(d.id))
+    fun open(d: Doc) = nav.go(if (d.kind == "node") Route.Node(d.id.drop(2)) else Route.Read(d.id))
     fun step(s: Learner.Step) = nav.go(when (s.kind) { "review" -> Route.Review; "mission" -> Route.Mission(s.id); "task" -> Route.Task(s.id); else -> Route.Read(s.id) })
 }
 sealed interface Peek { data class OfConcept(val id: String) : Peek; data class OfSource(val key: String) : Peek }

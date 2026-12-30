@@ -24,12 +24,12 @@ class LearnerTest {
     @Test fun wrongAnswersGiveLessLight() { val a = learner(); a.read("cache"); val b = learner(); b.read("cache", false); assertTrue(a.signal("caching") > b.signal("caching") + .1) }
 
     /** Someone who follows the plan every day: does it end, does it visit everything, does it stay varied? */
-    @Test fun followingThePlanLeadsThroughEverything() { val l = learner(); var day = 0; val seen = HashMap<String, Int>(); val strands = ArrayList<Int>(); var most = 0; var minutes = 0; val r = java.util.Random(1); var empty = 0
+    @Test fun followingThePlanLeadsThroughEverything() { val plan = lib.docs.filter { it.kind !in setOf("node", "guide", "project") } /* the handbook is for looking things up */; val l = learner(); var day = 0; val seen = HashMap<String, Int>(); val strands = ArrayList<Int>(); var most = 0; var minutes = 0; val r = java.util.Random(1); var empty = 0
         while (day < 200) { val p = l.plan(30); if (p.isEmpty()) empty++; for (s in p) { seen.merge(s.kind + (lib.docOf[s.id]?.kind ?: ""), 1, Int::plus); minutes += s.minutes; when (s.kind) {
             "review" -> { val d = l.due(); most = maxOf(most, d.size); d.take(30).forEach { l.log("card", it.id, if (r.nextInt(10) == 0) "1" else "3") } }; "doc" -> { assertTrue("${s.id} came before its needs", lib.docOf[s.id]!!.list("needs").all { it in l.done }); if (lib.docOf[s.id]!!.kind == "lesson") strands += lib.docOf[s.id]!!.strand; l.read(s.id) }; "task", "mission" -> l.log("pass", s.id, "1.0"); else -> fail(s.kind) } }
-            t += Fsrs.DAY; day++; if (l.done.size == lib.docs.size && l.passed.size == lib.tasks.size + lib.missions.size) break }
+            t += Fsrs.DAY; day++; if (l.done.size == plan.size && l.passed.size == lib.tasks.size + lib.missions.size) break }
         println("everything after $day days, ${minutes / 60} h, $seen, most due at once $most, first strands ${strands.take(30)}"); println("signal " + (1..12).joinToString { "%.2f".format(l.strandSignal(it)) })
-        assertEquals(emptyList<String>(), lib.docs.map { it.id } - l.done.keys); assertEquals(lib.tasks.size + lib.missions.size, l.passed.size); assertEquals(0, empty); assertTrue(strands.windowed(8).all { it.toSet().size > 1 }); assertTrue(l.strandSignal(1) > .5) }
+        assertEquals(emptyList<String>(), plan.map { it.id } - l.done.keys); assertEquals(lib.tasks.size + lib.missions.size, l.passed.size); assertEquals(0, empty); assertTrue(strands.windowed(8).all { it.toSet().size > 1 }); assertTrue(l.strandSignal(1) > .5) }
 
     /** Written for tools/check-yaml.mts, which reads them with Covise's own parser and rules. */
     @Test fun exportDesignsForCovise() { val root = System.getProperty("root") ?: "."; val cat = Catalog(File(root, "app/src/main/assets/content/covise.tsv").readText()); val dir = File(root, "build/yaml").apply { mkdirs() }; val out = StringBuilder()

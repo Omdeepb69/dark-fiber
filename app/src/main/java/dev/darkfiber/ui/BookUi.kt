@@ -1,0 +1,92 @@
+package dev.darkfiber.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.*
+import dev.darkfiber.core.*
+
+private val GROUPS = listOf("The way in" to listOf("nginx", "nextjs"), "What does the work" to listOf("fastapi-service", "worker", "websocket-service", "saga", "read-model"), "What remembers" to listOf("postgres", "mysql", "postgres-replica", "pgbouncer", "mongodb", "cassandra", "object-storage"), "What finds things fast" to listOf("redis", "elasticsearch", "qdrant"), "What carries messages" to listOf("rabbitmq", "nats", "kafka"), "What belongs to somebody else" to listOf("external-api"))
+private fun AppState.name(t: String) = cat[t]?.label ?: t
+private fun AppState.page(t: String) = lib.docOf["n-$t"]
+
+/** Two blocks in a question, each of them a word you can change. */
+@Composable private fun Pair2(a: AppState, from: String, to: String, color: Color, onPick: (String, String) -> Unit) { var which by remember { mutableStateOf<Int?>(null) }; val big = Type.poster.copy(fontSize = capped(38f, 1.15f), lineHeight = capped(43f, 1.15f))
+    @OptIn(ExperimentalLayoutApi::class) FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(11.dp), Arrangement.spacedBy(2.dp)) { val word = big.copy(textDecoration = TextDecoration.Underline)
+        T(if (a.joins.named("", from).isEmpty()) "Can" else "Can the", big, color); H(a.name(from), word, color, Modifier.tap("Change ${a.name(from)}") { which = 0 }); T(if (a.joins.named("", to).isEmpty()) "call" else "call the", big, color); H(a.name(to) + "?", word, color, Modifier.tap("Change ${a.name(to)}") { which = 1 }) }
+    if (which != null) androidx.compose.ui.window.Dialog({ which = null }, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) { val k = LocalInk.current
+        Column(Modifier.fillMaxSize().background(k.paper).safeDrawingPadding().verticalScroll(rememberScrollState()).padding(horizontal = EDGE)) { Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { H(if (which == 0) "Who calls?" else "Who is called?", Type.h2); Link("Close") { which = null } }
+            for ((g, l) in GROUPS) { Small(g, Modifier.padding(top = 18.dp, bottom = 4.dp)); Hair(color = k.ink); for (t in l) { val can = if (which == 0) a.joins.of(t, to) else a.joins.of(from, t); Line(a.name(t), right = if (can.isEmpty()) null else if (can.all { it.kind == "refused" }) "drawn only" else "yes") { val w = which; which = null; if (w == 0) onPick(t, to) else onPick(from, t) } } }; Spacer(Modifier.height(40.dp)) } } }
+
+@Composable fun BookScreen(a: AppState) { a.tick; val k = LocalInk.current; var p by rememberSaveable { mutableStateOf("fastapi-service>kafka") }; val from = p.substringBefore('>'); val to = p.substringAfter('>'); val j = a.joins.of(from, to)
+    Page({ TopRow(a, "The Covise handbook", k.onGround, "Search" to { a.nav.go(Route.Search) }); Spacer(Modifier.height(26.dp)); Pair2(a, from, to, k.onGround) { x, y -> p = "$x>$y" }
+        T(a.joins.say(from, to), Type.body.copy(fontSize = 19.sp, lineHeight = 27.sp), k.onGround, Modifier.padding(top = 16.dp, bottom = 20.dp)); Block(if (j.isEmpty()) "What to do instead" else "See what travels", fill = k.onGround, color = k.ground) { a.nav.go(Route.Joined(from, to)) } }) {
+        if (a.lib.projects.isNotEmpty()) { part { H("Build something", Type.h2, modifier = Modifier.padding(top = 28.dp, bottom = 10.dp)); Hair(color = k.ink) }; lines(a, a.lib.projects) { a.open(it) } }
+        part { H("Every block", Type.h2, modifier = Modifier.padding(top = 32.dp)); Small("What it is for, who can connect to it, what it takes in, what it gives back, and what goes wrong.", Modifier.padding(top = 4.dp)) }
+        for ((g, l) in GROUPS) { part { T(g, Type.strong, k.accent, Modifier.padding(top = 24.dp, bottom = 8.dp)); Hair(color = k.ink) }; items(l.size, { l[it] }) { i -> val t = l[i]; Wide { Line(a.name(t), a.page(t)?.meta?.get("goal") ?: a.cat[t]?.text) { a.nav.go(Route.Node(t)) } } } }
+        if (a.lib.guides.isNotEmpty()) { part { H("Working in Covise", Type.h2, modifier = Modifier.padding(top = 36.dp)); Small("Every tool it has, in the order you need them.", Modifier.padding(top = 4.dp, bottom = 10.dp)); Hair(color = k.ink) }; lines(a, a.lib.guides) { a.open(it) } } } }
+@Composable private fun Wide(c: @Composable ColumnScope.() -> Unit) = Column(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = EDGE), content = c)
+private fun LazyListScope.lines(a: AppState, l: List<Doc>, go: (Doc) -> Unit) = items(l.size, { l[it].id }) { i -> val d = l[i]; Wide { Line(d.title, d.meta["goal"], if (d.kind == "project") "${d.minutes} min" else null, { Mark(d.gates.isNotEmpty() && d.gates.all { it.id in a.me.answers }) }) { go(d) } } }
+
+/** One block: what a person wants to know before drawing it. */
+@Composable fun NodeScreen(a: AppState, type: String) { a.tick; val k = LocalInk.current; val t = a.cat[type]; val d = a.page(type); if (t == null || d == null) { Column(Modifier.statusBarsPadding().padding(EDGE)) { H("There is no such block"); Link("Go back") { a.nav.back() } }; return }
+    val cut = d.blocks.indexOfFirst { it is Head && it.text == "Practice" }.let { if (it < 0) d.blocks.size else it }; val into = remember(type) { a.joins.into(type) }; val out = remember(type) { a.joins.outOf(type) }; val demo = d.meta["demo"]?.let { a.joins.of(it.substringBefore('>'), it.substringAfter('>')).firstOrNull() }
+    Page({ TopRow(a, "Back", k.onGround, "Connect it" to { a.nav.go(if (out.isNotEmpty()) Route.Joined(type, out[0].to) else Route.Joined(into[0].from, type)) }); H(t.label, Type.poster.copy(fontSize = capped(54f, 1.1f), lineHeight = capped(54f, 1.1f)), k.onGround, Modifier.padding(top = 20.dp)); T(d.meta["goal"].orEmpty(), Type.body.copy(fontSize = 19.sp, lineHeight = 27.sp), k.onGround, Modifier.padding(top = 14.dp, bottom = 22.dp))
+        if (demo != null) Block("Watch it work", fill = k.onGround, color = k.ground, note = "on the canvas") { a.canvas(Start("demo:$type", "${t.label} at work", demo.design, t.label, d.meta["steps"].orEmpty().split('|').map { it.trim() }.filter { it.isNotEmpty() }, true, d.meta["send"] ?: demo.ask)) } }) {
+        prose(a, d, 0, cut)
+        ends(a, "Who can connect to it", if (t.entry) "Nobody inside the system. Browsers and other clients reach it from outside." else if (into.isEmpty()) "Nobody. It listens to no requests. It takes its work from a broker, so the connection starts here." else null, into, { it.from }) 
+        ends(a, "What it can connect to", if (out.isEmpty()) "Nothing. It only answers, and never starts a call of its own." else null, out, { it.to })
+        part { H("Every setting", Type.h2, modifier = Modifier.padding(top = 34.dp, bottom = 10.dp)); Hair(color = k.ink); for (s in t.settings) SettingView(s) }
+        if (cut < d.blocks.size) { part { H("Practice", Type.h2, modifier = Modifier.padding(top = 34.dp)) }; prose(a, d, cut + 1, d.blocks.size) } } }
+private fun LazyListScope.prose(a: AppState, d: Doc, from: Int, to: Int) = items(to - from, { "b${from + it}" }) { i -> Wide { BlockView(a, d, d.blocks[from + i]) } }
+private fun LazyListScope.ends(a: AppState, title: String, none: String?, l: List<Join>, other: (Join) -> String) = part { val k = LocalInk.current; H(title, Type.h2, modifier = Modifier.padding(top = 34.dp, bottom = 10.dp)); Hair(color = k.ink); if (none != null) T(none, Type.body, modifier = Modifier.padding(vertical = 12.dp))
+    for (j in l) Line(a.name(other(j)), brief(a, j), a.cat.protocols[j.protocol]?.label, dim = j.kind == "refused") { a.nav.go(Route.Joined(j.from, j.to)) } }
+private fun brief(a: AppState, j: Join): String { val both = a.joins.of(j.from, j.to).size > 1; return when { j.kind == "refused" -> "Can be drawn, cannot be generated"; both -> "Sends messages, or takes them"; j.mode == "publish" -> "Sends messages"; j.mode == "consume" -> "Takes messages"; j.kind == "offered" -> "Ready to use, nothing calls it yet"; j.kind == "behind" -> "Works underneath, without a request of its own"; else -> plain(j.story.firstOrNull().orEmpty()).substringBefore(" {").let { if (it.length > 96) it.take(94).substringBeforeLast(' ') + "…" else it } } }
+
+@Composable private fun SettingView(s: Setting) { val k = LocalInk.current; Column(Modifier.fillMaxWidth()) { Column(Modifier.padding(vertical = 13.dp)) { Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { T(s.title, Type.strong, modifier = Modifier.weight(1f).padding(end = 12.dp)); T(when { s.kind == "boolean" -> if (s.default == "true") "on" else "off"; s.default.isEmpty() -> "empty"; else -> s.default }, Type.code.copy(fontSize = 14.5.sp), k.accent) }
+        if (s.text.isNotEmpty()) Small(plain(s.text), Modifier.padding(top = 3.dp)); val r = if (s.options.isNotEmpty()) s.options.joinToString(", ") else if (s.min != null && s.max != null && s.max < 1e9) "${human(s.min)} to ${human(s.max)}" else null; Small(listOfNotNull("`${s.key}`".trim('`'), r).joinToString("  ·  "), Modifier.padding(top = 3.dp), k.ink) }; Hair() } }
+
+/** Two blocks: whether they can be connected, and everything that happens on the way between them. */
+@Composable fun JoinedScreen(a: AppState, from: String, to: String) { val k = LocalInk.current; val js = remember(from, to) { a.joins.of(from, to) }; var pick by rememberSaveable(from, to) { mutableIntStateOf(0) }; val j = js.getOrNull(pick); val x = a.name(from); val y = a.name(to); val ctx = LocalContext.current; fun go(f: String, t: String) = a.nav.swap(Route.Joined(f, t))
+    Page({ TopRow(a, "Back", k.onGround, "Turn it round" to { go(to, from) }); Spacer(Modifier.height(18.dp)); Pair2(a, from, to, k.onGround) { f, t -> go(f, t) }; T(a.joins.say(from, to), Type.body.copy(fontSize = 19.sp, lineHeight = 27.sp), k.onGround, Modifier.padding(top = 16.dp, bottom = 8.dp))
+        if (js.size > 1) Choice(js.mapIndexed { i, m -> i to if (m.mode == "consume") "Take messages" else "Send messages" }, pick, color = k.onGround) { pick = it }
+        if (j != null && j.kind != "refused") Block("Watch it happen", Modifier.padding(top = 14.dp), fill = k.onGround, color = k.ground, note = "on the canvas") { a.canvas(Start("demo:$from-$to${if (j.mode.isEmpty()) "" else "-" + j.mode}", "$x and $y", j.design, "$x and $y", steps(j, x, y), true, j.ask.ifEmpty { null })) } }) {
+        if (j == null) part { val b = a.joins.between(from, to); val back = a.joins.of(to, from).isNotEmpty(); if (back) { H("Turn it round", Type.h2, modifier = Modifier.padding(top = 26.dp, bottom = 8.dp)); Rich("In Covise a connection starts at the block that makes the call. On the canvas you may drag either way, and Covise sets the direction for you."); Block("See $y and $x", Modifier.padding(top = 16.dp)) { go(to, from) } }
+            else if (b.isNotEmpty() && from != to) { H("Put something between them", Type.h2, modifier = Modifier.padding(top = 26.dp, bottom = 8.dp)); Hair(color = k.ink); for (m in b) { val fwd = a.joins.of(from, m).isNotEmpty(); Line(a.name(m), if (fwd) "$x calls it, and it calls $y" else "It calls both of them, and carries what is needed from one to the other") { a.nav.go(if (fwd) Route.Joined(from, m) else Route.Joined(m, from)) } } }
+            else T("Nothing in Covise can stand between these two. Usually that means the design asks the wrong question: look at who needs the data, and start from there.", Type.body, modifier = Modifier.padding(top = 26.dp)) }
+        else if (j.kind == "refused") part { H("Why Generate says no", Type.h2, modifier = Modifier.padding(top = 26.dp, bottom = 8.dp)); for (e in j.errors.distinct()) Rich("Covise reports: $e"); T("The design review shows this as an error while you draw, so you find out long before you press Generate.", Type.body, modifier = Modifier.padding(top = 12.dp)); Link("Try it on the canvas") { a.canvas(Start("demo:$from-$to", "$x and $y", j.design, "$x and $y", listOf("Open Review at the top to see what Covise says about ${j.fromId} and ${j.toId}."))) } }
+        else { part { H("What travels", Type.h2, modifier = Modifier.padding(top = 28.dp, bottom = 4.dp)); if (j.ask.isNotEmpty() && j.kind == "used") Small("After ${j.ask}, in a small system with only these parts", Modifier.padding(bottom = 6.dp))
+            when (j.kind) { "offered" -> Rich("Covise gives **${j.fromId}** a ready client for **${j.toId}**, with its address, its timeouts and its health check. The starter code does not call it yet. You write that line."); "behind" -> for (s in BEHIND["$from>$to"].orEmpty()) Rich(s, Modifier.padding(vertical = 5.dp)); else -> j.story.forEachIndexed { i, s -> Row(Modifier.padding(vertical = 7.dp)) { T("${i + 1}", Type.num.copy(fontSize = 16.sp, lineHeight = 26.sp), k.accent, Modifier.width(26.dp)); T(s, Type.body) } } } }
+            if (j.kind != "offered") part { H("When $y stops", Type.h2, modifier = Modifier.padding(top = 26.dp, bottom = 6.dp)); T(if (j.kind == "behind") GONE["$from>$to"].orEmpty() else j.gone, Type.body) }
+            part { H("What Covise writes", Type.h2, modifier = Modifier.padding(top = 26.dp, bottom = 6.dp)); if (j.env.isNotEmpty()) { Small("The address, in docker-compose.yml"); CodeText(j.env, "yaml", Modifier.padding(top = 6.dp, bottom = 12.dp)) }; Small("${j.path}, line ${j.line}"); CodeText(j.code, j.path.substringAfterLast('.').let { when (it) { "py" -> "python"; "yml" -> "yaml"; else -> it } }, Modifier.padding(top = 6.dp)) }
+            val p = a.cat.protocols[j.protocol]; if (p != null) part { H("Settings of the connection", Type.h2, modifier = Modifier.padding(top = 26.dp, bottom = 4.dp)); Small(plain(p.text), Modifier.padding(bottom = 10.dp)); Hair(color = k.ink); for (s in p.settings) SettingView(s) } }
+        part { H("Read on", Type.h3, modifier = Modifier.padding(top = 28.dp, bottom = 8.dp)); Hair(color = k.ink); Line(x, a.page(from)?.meta?.get("goal")) { a.nav.go(Route.Node(from)) }; if (from != to) Line(y, a.page(to)?.meta?.get("goal")) { a.nav.go(Route.Node(to)) }; if (j != null) Link("Copy the design as system.yaml") { copy(ctx, j.design) } } } }
+
+private fun steps(j: Join, x: String, y: String) = listOf("The system runs already. Press Send, and send ${j.ask.ifEmpty { "a request" }}.", "Follow it from block to block. Each step says what is carried.", "Tap ${j.toId} and open Inside to see what $y holds now.", "Open Break, stop ${j.toId}, and send the same thing again.")
+
+/** Connections that carry no request of their own, so the simulator has no step to show for them. */
+private val BEHIND = mapOf(
+    "postgres-replica>postgres" to listOf("The replica opens the connection and then only listens. The primary sends it every change from its write-ahead log, in the order in which it happened.", "The replica applies each change to its own copy. Nobody asks for this. It goes on for as long as both run."),
+    "pgbouncer>postgres" to listOf("PgBouncer keeps a small number of real connections to PostgreSQL open. Twenty is the default.", "When a service starts a transaction, PgBouncer lends it one of them. At the end of the transaction the connection goes back, and the next service gets it."),
+    "pgbouncer>postgres-replica" to listOf("The same as in front of a primary: many clients share a few real connections. Everything read through this pooler is as old as the replica is.", "Nothing can be written this way, because a replica refuses writes."),
+    "pgbouncer>pgbouncer" to listOf("The first pooler lends its connections out, and each of them is a client of the second pooler. It works, and it is one more queue to wait in.", "In one small stack it has no use. In very large systems a pooler stands beside each service and another beside the database."))
+private val GONE = mapOf(
+    "postgres-replica>postgres" to "The replica goes on answering, with the data it had at the last moment. It falls further behind with every second, and nothing in its answers says so. Writes fail, because only the primary takes them.",
+    "pgbouncer>postgres" to "Clients still reach PgBouncer, so connecting works, but each query fails or waits, because there is no real connection to lend. To the service it looks as if the database were down, which it is.",
+    "pgbouncer>postgres-replica" to "Reads through this pooler fail. Whatever goes to the primary by another way still works.",
+    "pgbouncer>pgbouncer" to "Everything that goes through the first pooler stops, although the database is well. Each part in a row has to work for the whole to work.")
+
+/** Reads the design from the canvas or from the clipboard, and names what is missing. */
+@Composable fun DrawnView(a: AppState, c: Drawn) { a.tick; val k = LocalInk.current; val ctx = LocalContext.current; var said by remember { mutableStateOf<List<Pair<Boolean, String>>?>(null) }; var bad by remember { mutableStateOf<String?>(null) }; val held = c.id in a.me.passed
+    fun look(text: String?) { bad = null; said = null; if (text.isNullOrBlank()) { bad = "There is nothing to look at yet."; return }; try { val d = Yaml.design(text, a.cat); val r = c.rules.map { (rule, say) -> DesignCheck.holds(rule, d, a.cat) to say }; said = r; if (r.all { it.first }) a.log("pass", c.id, "1.0") } catch (e: Exception) { bad = "This is not a design that Covise can read: ${e.message}" } }
+    Column(Modifier.padding(vertical = 14.dp).fillMaxWidth().background(k.wash).padding(18.dp)) { T(if (held) "Your design has everything it needs" else "Is it right?", Type.h3); for ((ok, say) in said ?: c.rules.map { held to it.second }) Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) { Mark(ok); T(say, Type.ui, modifier = Modifier.padding(start = 12.dp)) }
+        bad?.let { T(it, Type.ui, k.bad, Modifier.padding(top = 12.dp)) }; Block(if (said == null) "Check the drawing on my canvas" else "Check again", Modifier.padding(top = 16.dp)) { look(a.store.text("studio-design:${c.design}")) }; Link("Paste a system.yaml from the computer") { look(paste(ctx)) } } }

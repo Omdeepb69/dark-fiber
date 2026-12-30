@@ -1,0 +1,484 @@
+=== node n-nginx
+title: Nginx gateway
+goal: The one public door. Every visitor comes through it, and it decides which copy of a service answers.
+strand: 2
+min: 6
+teaches: load-balancing
+demo: nginx>fastapi-service
+send: GET /items
+steps: Press Send and send GET /items twice. Look at which copy of api answers each time. | Tap gateway and open Inside. You see its limits, and who it is talking to. | Open Break and stop one replica of api. Send again: the gateway takes the other one. | Open Traffic, choose 250 a second, and watch the rate limit answer 429.
+---
+## What it does
+
+A browser knows one address: yours, on port 8080. Behind it you may run two copies of a service or twenty. The gateway takes each request, picks the copy with the fewest requests in progress, passes it on, and carries the answer back.
+
+::table
+It takes in | It gives back
+HTTP requests from outside | The answer of whichever service it chose
+WebSocket connections | The same connection, kept open, with bytes copied both ways
+Too many requests from one address | 429, without troubling your services
+A request for a service that is gone | 502 when nothing answers, 504 when the answer takes too long
+::
+
+## What it expects from you
+
+Draw a connection from the gateway to each service that should be public. Each one gets a route prefix such as `/` or `/shop`. Two services cannot have the same prefix, and the design review says so. With **Strip prefix** on, `/shop/items` reaches the service as `/items`.
+
+## What Covise writes
+
+One file, `infra/gateway/nginx.conf`. It has a list of copies for each service, the rate limit, timeouts, security headers, and a log line for each request. Every five seconds Nginx asks which copies there are. A copy that fails three times within ten seconds is left alone for a while. When a copy refuses the connection, the request is tried on another one, at most three times in all. A copy whose machine has vanished does not even refuse. Nginx waits two seconds for it, and then the visitor gets a 504.
+
+## Next to the others
+
+- **[FastAPI service](block:fastapi-service)**, **[Next.js](block:nextjs)**, **[saga](block:saga)** and **[read model](block:read-model)** are called over HTTP.
+- **[WebSocket service](block:websocket-service)** gets connections that stay open for up to an hour of silence.
+- **Databases, caches and brokers** cannot be connected. If they could, anyone on the internet could read your tables.
+- **[Workers](block:worker)** cannot either. They do not listen for requests.
+
+## When it goes wrong
+
+- A copy of a service dies. For a few seconds one or two visitors get an error, then everything goes to the other copy. If there was only one, everyone gets an error.
+- A service is slow. After the timeout of the connection, 5 seconds by default, visitors get 504. The service may still be working on a request nobody waits for any more.
+- The gateway itself stops. Then everything is unreachable, however well it runs. In production you run two, behind a cloud load balancer.
+
+## Leave it out when
+
+Nothing outside has to reach the system. A pipeline that moves files at night needs no door. In nearly every other design the gateway comes first.
+
+::note idea
+This is a *reverse proxy* with [load balancing](load-balancing). Because clients only know the door, you can replace, add and remove what stands behind it. The lesson [One door, many rooms](doc:balancer) goes into the ways to choose a copy.
+::
+
+## Practice
+
+::ask load-balancing
+Your api has 2 replicas. One of them hangs: it accepts requests and never answers. The gateway sends each request to the copy with the fewest requests in progress. What happens next?
++ The hanging copy fills up, so most new requests go to the healthy one :: Open requests pile up on the copy that hangs. It soon has more of them than the other, and is chosen less and less.
+- Half of all requests go on failing, because the gateway takes turns between the copies :: That is round robin. Covise uses least connections unless you change it.
+- All requests fail :: One copy still works, and it gets a growing share.
+::
+
+::ask rate-limiting
+One office has 300 people behind a single public address. They all open your site at nine o'clock, and many see 429. What is the reason?
+- The api is overloaded and refuses them :: The api would answer 503 or nothing. 429 comes from the gateway's own limit.
++ The limit counts per address, and they share one :: The limit is 100 requests a second for each client address. To the gateway the whole office is one client. Raise the limit or limit by user in the service.
+- The gateway has run out of connections, because each visitor needs one of them :: It allows 4096. That is a different message, and 300 people do not reach it.
+::
+
+=== node n-nextjs
+title: Next.js web app
+goal: The pages people see. It fetches the data on the server and sends finished HTML.
+strand: 6
+min: 5
+teaches: rest
+demo: nextjs>fastapi-service
+send: GET /
+steps: Send GET / and follow it. The page asks the api before it answers you. | Tap the connection from web to api. This call stays inside; the browser never sees it. | Open Break, stop api, and ask for the page again.
+---
+## What it does
+
+Someone opens your site. The gateway passes the request to the web app. The web app asks your API for data, builds the page, and sends HTML that is ready to read. The browser does not have to fetch anything else before it can show it.
+
+::table
+It takes in | It gives back
+A request for a page | HTML with the data already in it
+A form somebody submits | The page again, after the API has done the work
+JSON from your services | Nothing further: it is the caller here
+::
+
+## What it expects
+
+A connection from the [gateway](block:nginx), or nobody can see it. Then a connection to each service whose data it shows. It speaks HTTP to your own [services](block:fastapi-service) and [read models](block:read-model), and nothing else. It cannot open a database. That is a choice: rules about data belong in one place, the API.
+
+A connection to an [external API](block:external-api) or to another web app can be drawn, and then Generate refuses it. Let a service make that call.
+
+## What Covise writes
+
+A page in `app/page.tsx` that lists items, a form in `app/create-item.tsx`, and a typed client in `gen/`. The client is made from the API's own description, so a field that the API does not have is an error in your editor and not on your site. Forms go through *Server Actions*: the browser posts to the web app, and the web app calls the API. Each form carries an idempotency key, so a double click does not create two items.
+
+## When it goes wrong
+
+- The API is down: the page cannot be built, and the visitor gets a 500. A page that calls four services needs all four, unless you write what to show without one.
+- The API is slow: the page is as slow as its slowest call. Ask for things at the same time, not one after the other.
+- You keep something about the user in the memory of the server. The next request goes to the other replica, which knows nothing about it.
+
+## Leave it out when
+
+Only programs use your system, or the pages never change. An API alone is enough for the first, and files from a [CDN](cdn) for the second.
+
+::note idea
+Rendering on the server trades work: each view costs you CPU, and the visitor waits for one round trip instead of two. On a slow phone network that is a good trade, as [round trips](rtt) are the expensive part.
+::
+
+## Practice
+
+::ask rest
+The page needs the user, their orders and three recommendations. Each call takes 100 ms, and none needs the answer of another. How long does the page wait if you ask well?
++ About 100 ms :: Nothing forces an order, so all the calls can leave at the same moment. The slowest one decides.
+- About 300 ms, because the calls have to be made one after the other in a page :: Only if you write them that way, which is easy to do by accident: one `await` on each line.
+- About 30 ms, because the work is shared by three calls :: Asking at the same time does not make a single call faster.
+::
+
+::ask
+Why does the browser not call the API directly?
+- Browsers cannot read JSON :: They can, and many sites work that way.
+- It would be slower for the API :: The API does the same work either way.
++ The API can stay private, and the visitor saves a round trip :: Only the web app has to be public. The second trip, for the data, happens between two containers a fraction of a millisecond apart.
+::
+
+=== node n-fastapi-service
+title: FastAPI service
+goal: Your own code. It takes a request, applies your rules, and answers.
+strand: 5
+min: 8
+teaches: stateless
+demo: fastapi-service>postgres
+send: POST /items
+steps: Send POST /items and follow it through gateway, api and db. | Tap api and open Inside. You see both replicas, and what each of them is doing. | Tap db and open Inside to find the new row. | Open Break and add 300 ms to the connection to db. Send again, and compare the times.
+---
+## What it does
+
+This is where most of your code goes. A request arrives, the service checks it, reads or writes what it needs, and answers. Then it forgets everything. Nothing about the request stays in its memory, and that is what allows you to run many copies.
+
+::table
+It takes in | It gives back
+HTTP requests, usually with JSON | A status code and JSON
+Messages from a broker, if you connect it that way | Nothing: it confirms them when it is done
+Rows, documents, files, answers of others | Writes, messages and calls of its own
+::
+
+## What it expects
+
+Someone who calls it: the [gateway](block:nginx), a [web app](block:nextjs), a [saga](block:saga), a [worker](block:worker) or another service. And at least one place for what must not be lost, because the service itself keeps nothing.
+
+It is the block with the most connections. It can call every kind of database, cache, broker, storage and service. If you do not know which block should do something, it is probably this one.
+
+## What Covise writes
+
+- `app/routes.py` is yours. It has a first example for the connections you drew: create and list items, delete one, upload a file, ask another service.
+- `gen/` belongs to Covise: settings, connection pools, retries, health checks at `/healthz` and `/readyz`, logs with a request id, and traces.
+- `gen/deps.py` has one ready client for each connection. In a route you write `db: DbSession`, and the session is opened, given back and rolled back on an error for you.
+
+Files in `app/` are made once and never overwritten.
+
+## Next to the others
+
+- To [PostgreSQL](block:postgres) or [MySQL](block:mysql): a pool of connections. Five by default, and five more when it is busy, for each replica.
+- To [Redis](block:redis): a value that is a few milliseconds away becomes one that is a fraction of a millisecond away.
+- To a [broker](block:rabbitmq): the work leaves the request. The visitor does not wait for it.
+- To an [external API](block:external-api): their delay becomes yours. Set a short timeout.
+
+## When it goes wrong
+
+- One replica crashes: the gateway uses the others. Requests that were in it are lost, and the callers have to try again.
+- The database stops: each request that needs it gets a 500, after waiting for the connection.
+- The database is slow: requests hold their connection longer, the pool runs empty, and requests that need no slow query wait as well. This is how one slow table stops a whole service.
+- The CPU is full: everything gets slower at once. Add replicas.
+
+## Leave it out when
+
+The work takes longer than a visitor waits. Answer 202 and let a [worker](block:worker) do it.
+
+::note idea
+Being [stateless](stateless) is the idea. Whatever has to survive goes to a block that remembers. After that, one copy is as good as another, and you can lose any of them. The lesson [Who gets the processor](doc:threads) explains the settings for processes.
+::
+
+## Practice
+
+::ask stateless
+You keep a shopping basket in a Python dictionary in the service. With one replica it works. With two, customers say that their basket is sometimes empty. Why?
+- The dictionary is too small for two :: Size is not the matter. It would hold thousands of baskets.
++ Each replica has a dictionary of its own :: The gateway sends the next request to the other replica, which has never seen this basket. Put it in Redis or in the database.
+- Two requests write to the dictionary at the same time, and one of them overwrites the other :: That can happen inside one process, but it would lose one item. The whole basket is missing here.
+::
+
+::num tol=0.02 unit=connections concept=connection-pool
+A service has 4 replicas with 1 process each. The pool is 5, and as many again are allowed when it is busy. How many connections can it open to the database at most?
+= 40
+4 replicas × (5 + 5) = 40. PostgreSQL allows 100 by default, so two services like this one use most of it. The design review adds this up for you.
+::
+
+::ask connection-pool
+A report takes 20 seconds in the database. Ten people open it at once, on a single replica. What do people notice who only want to see one item?
+- Nothing, because reading one item is fast :: The query is fast. Getting a connection to ask it is not.
++ They wait up to ten seconds, then get an error :: The ten reports hold all ten connections. Everyone else waits for one, and gives up after 10 seconds. Give reports a replica, or a worker.
+- Their request is moved to the other database :: There is none. Nobody moves requests for you.
+::
+
+=== node n-worker
+title: Background worker
+goal: It does the work that nobody has to wait for. It takes messages one after another, and tries again when it fails.
+strand: 9
+min: 7
+teaches: acknowledgement
+demo: worker>postgres
+send: POST /items
+steps: Send POST /items. The answer comes back before the worker has even started. | Follow the message through the broker to worker, and on to its database. | Open Break and pause worker. Send five more, then look Inside the broker: they wait. | Heal it, and watch the queue get shorter.
+---
+## What it does
+
+A visitor uploads a photo. Making five small versions of it takes four seconds. The service stores the photo, puts a message in a queue, and answers at once. The worker takes the message and does the four seconds of work.
+
+::table
+It takes in | It gives back
+A message from a queue, topic or subject | A confirmation when it is done
+The same message again, after a failure | The same confirmation, and no second effect if you wrote it well
+Nothing over HTTP | Nothing over HTTP
+::
+
+## What it expects
+
+One connection to a broker in **consume** mode. Without it the review says `idle-worker`, because it would start and wait for ever. On the other side somebody has to publish to the same queue. The names must match, and the review checks that too.
+
+Nobody can call a worker. If you try to connect a service to it, Covise refuses. That is the point of it: the sender does not know who does the work, or when.
+
+## What Covise writes
+
+- `app/handlers.py` is yours. It has one function for each queue, such as `handle_tasks`. At first it only writes a line to the log.
+- `gen/consumers.py` does the difficult part. It takes a message, calls your function, and confirms the message only after your function has returned. When it fails, the worker tries again after 1, 2, 4 seconds and so on, up to 30. After the last attempt the message goes to the dead letters, `tasks.dlq`, where a person can look at it.
+
+On the canvas in this app the worker does a little more than the starter code: it uses each connection you give it, so that you can see it.
+
+## Next to the others
+
+- From [RabbitMQ](block:rabbitmq) or [NATS](block:nats): add replicas, and they share the messages.
+- From [Kafka](block:kafka): at most one replica for each partition gets work.
+- To a [database](block:postgres): write in the same transaction which message you handled. Then a repeat changes nothing.
+- To an [external API](block:external-api): the best place for it. If the partner is down, the message waits and nobody sees an error.
+
+## When it goes wrong
+
+- It crashes in the middle: the message was not confirmed, so the broker gives it to another worker. The first half of the work may happen twice.
+- It is slower than the messages come in: the queue grows. Nobody gets an error. You only see it if you look at the depth of the queue.
+- One message always fails: after the last attempt it is set aside, and the others go on.
+
+## Leave it out when
+
+The visitor needs the result to go on. Then the work belongs in the request, and it has to be fast.
+
+::note idea
+A message is given out again until somebody confirms it. That is *at-least-once* [delivery](delivery-semantics), and it means that sooner or later your code sees a message twice. The lesson [Twice, or not at all](doc:delivery) shows why it cannot be exactly once.
+::
+
+## Practice
+
+::ask delivery-semantics
+Your handler sends an e-mail and then writes “sent” to the database. The worker crashes between the two. What happens?
++ The e-mail goes out a second time :: The message was never confirmed, so it is handled again from the start. An e-mail cannot be taken back. Note what you are about to do first, or use a provider that ignores a repeated key.
+- Nothing more, because the e-mail has been sent and the work is therefore finished :: The broker does not know that. It only knows that nobody confirmed the message.
+- The message is lost :: It would be lost if it were confirmed before the work. Covise confirms it after.
+::
+
+::ask queueing
+100 messages a second arrive. One worker manages 30 a second. How many replicas do you need?
+- 3 :: That is 90 a second. The queue grows by 10 messages every second, without end.
++ 4 or more :: 4 replicas manage 120. The spare 20 let them catch up after a break.
+- One replica with more memory, since the messages have to be kept somewhere :: Memory does not make the work faster. The queue would still grow.
+::
+
+=== node n-websocket-service
+title: WebSocket service
+goal: It keeps a line open to each browser, so that the server can speak first.
+strand: 6
+min: 6
+teaches: realtime
+demo: websocket-service>redis
+send: WS /ws/{room}
+steps: Send a message to the room. Four people are connected, two on each replica. | Follow it into cache and out again to both replicas. All four receive it. | Open Break, stop cache, and send again. Who does not get it now?
+---
+## What it does
+
+With HTTP the browser asks and the server answers. For a chat that is the wrong way round: the browser does not know when to ask. A WebSocket starts as an ordinary request and then stays open. From then on both sides can send at any time.
+
+::table
+It takes in | It gives back
+A request to open a socket, `/ws/{room}` | 101, and an open connection
+A message from one browser | The same message to all in the room
+::
+
+## What it expects
+
+- A connection from the [gateway](block:nginx). It is the only block that can call it, and it speaks WebSocket and not HTTP. Without it the review says `websocket-unreachable`.
+- A connection to [Redis](block:redis), as soon as there are two replicas. And two is the default.
+
+## Why it needs Redis
+
+Ada and Sam are connected to replica 1, Lin and Noor to replica 2. Ada writes something. Replica 1 can only write to sockets it holds, so it reaches Ada and Sam. It has no way to know that Lin exists. With Redis it publishes the message on a channel for the room. Both replicas listen there, and each passes it on to its own sockets.
+
+::ask realtime
+You run 2 replicas without Redis. What do your users say?
+- The chat is down :: It would be easier if it were. Someone would notice at once.
++ Some messages never arrive, and it depends on who wrote them :: You reach the people who happen to be on your replica. In a test with two browsers it may look perfect.
+- Messages arrive twice, once from each of the two replicas that are running :: Nothing is sent twice. Each replica only knows the messages of its own sockets.
+::
+
+## What Covise writes
+
+`app/routes.py` with the room at `/ws/{room}`, and `gen/realtime.py` with the list of open sockets, a heartbeat, and the channel in Redis. Your code only says what to do with a message: `hub.publish` sends it to everyone in the room.
+
+It can also use databases and other services. Covise gives you the clients, and nothing uses them until you write it. A chat that keeps its history, for example, writes to [Cassandra](block:cassandra).
+
+## When it goes wrong
+
+- A replica restarts: all of its sockets close at the same moment, and all of those browsers come back at the same moment. They should each wait a random time first.
+- Redis stops: sockets stay open, and messages no longer reach the other replica.
+- A room gets very big: one message to 10 000 people is 10 000 sends. See [fan-out](fan-out).
+- The gateway closes a line that was silent for too long. The heartbeat prevents that.
+
+## Leave it out when
+
+The page can ask every few seconds and nobody minds. Asking is easier to cache, to repeat and to spread over copies.
+
+::note idea
+An open socket is *state*. The rest of your system can lose any copy and not care. Here each copy holds people. The lesson [Stop asking. I'll tell you](doc:push) compares the ways to do it.
+::
+
+## Practice
+
+::ask stateless
+You release a new version and restart both replicas, one after the other. 20 000 people are connected. What should their browsers do when the line drops?
+- Connect again at once, so that no one misses a message :: 10 000 browsers then arrive in the same second. They can bring down the replica that has just started.
++ Wait a random moment, then connect again :: The random part spreads them out. Each further attempt should wait longer.
+- Show an error and let the person reload the page :: Every release would then look like an outage.
+::
+
+=== node n-saga
+title: Saga orchestrator
+goal: It carries out one task over several services, and undoes the first steps when a later one fails.
+strand: 11
+min: 8
+teaches: saga
+demo: saga>fastapi-service
+send: POST /sagas/example
+steps: Send POST /sagas/example. You get 202 and an id at once; the work starts after that. | Tap saga and open Inside to see each step and its state. | Open Break and stop api. Start another saga, and watch it try, give up, and undo.
+---
+## What it does
+
+An order needs three things: a reserved item, a payment, a parcel. Three services, three databases. If the payment fails, the reservation has to go. No database transaction reaches over all three, so somebody has to keep the list and work through it. That is the saga.
+
+::table
+It takes in | It gives back
+`POST /sagas/{name}` | 202 and an id, before any step is done
+`GET /sagas/{id}` | Which steps are done, failed or undone
+The answers of the services | One final state: completed, compensated or failed
+::
+
+## What it expects
+
+- A [PostgreSQL](block:postgres) of its own memory. It writes the state of each saga there before it does anything. [MySQL](block:mysql) can be drawn, and Generate refuses it, because the saga uses features that only PostgreSQL has.
+- A connection to each [service](block:fastapi-service) that takes part. Each of them becomes one step, with an undo for it.
+- Services that can be asked twice. The saga sends an **Idempotency-Key** with each step. Turn **Idempotency keys** on in every service that takes part, or a step that is repeated runs twice. The review warns you with `saga-participant-not-idempotent`.
+
+## What Covise writes
+
+`app/sagas.py` is yours. For each connection it has a step that creates an item and an undo that deletes it again. A step to an [external API](block:external-api) comes last and has no undo, because you cannot take back a call to somebody else. `gen/saga.py` does the rest: it saves, repeats, undoes and picks up again after a crash.
+
+## What happens when a step fails
+
+::seq saga, orders, stock
+saga -> orders: create the order | It works. The saga writes that down.
+saga -x stock: reserve the item | It fails. The saga tries four times, and waits a little longer each time.
+saga -> orders: delete the order | Four failures are enough. Now it goes back through what it has done.
+# The saga ends as “compensated”. Nothing is half done.
+::
+
+::ask saga
+Between the first step and the undo, eight seconds pass. Can a customer see the order in that time?
++ Yes, it is there like any other :: Each step is committed at once, and everyone can see it. A saga is not a transaction. If that is a problem, give the order a state such as “pending” until the saga is done.
+- No, it stays hidden until every step has worked :: That would be a transaction over several databases, which is what we do not have.
+- Only if they reload the page :: What the page shows is one thing. The order is in the database for all to read.
+::
+
+## When it goes wrong
+
+- The saga crashes in the middle: another replica finds the unfinished saga in the database and goes on from the last step written down.
+- A step cannot be undone either: after ten attempts the saga stops as **failed**. Now a person has to look. Set an alarm for this state.
+- Its database stops: no new sagas can start, and running ones wait.
+
+## Leave it out when
+
+All the data is in one database. Then use one transaction. It is simpler, and it is stronger.
+
+::note idea
+Undoing is not the same as never having done it. The lesson [All or nothing, in several places](doc:sagas) compares the saga with [two-phase commit](two-phase-commit), which locks everything until all agree.
+::
+
+## Practice
+
+::ask saga
+Your saga creates an order, reserves stock, charges a card and sends an e-mail. In which place do you put the e-mail?
+- First, so that the customer knows about it right away :: If the card is refused, the e-mail has already promised something.
+- Next to the order :: The same trouble: two steps can still fail after it.
++ Last :: It is the one step without an undo. When nothing can fail after it, it never has to be taken back.
+::
+
+::ask idempotency
+The saga asks stock to reserve an item. Stock does it, but the answer is lost. The saga asks again. How does stock know that it is the same request?
+- It compares the time and the item number of the two requests, and drops one that is too close :: Two customers can buy the same item in the same second.
++ Both carry the same Idempotency-Key :: The key is the id of the saga and the name of the step. Stock has stored its first answer under it, and gives the same answer again.
+- It cannot know, so it reserves two :: That is what happens when the setting is off.
+::
+
+=== node n-read-model
+title: Read model
+goal: A second copy of the data, laid out for the questions people ask, and kept up to date by events.
+strand: 8
+min: 7
+teaches: denormalisation
+demo: read-model>kafka
+send: POST /writer/items
+steps: Send POST /writer/items. The service that writes answers first. | Follow the event through stream into catalog. | Now send GET /items. This answer comes from the copy, and the writer is not asked. | Open Break, pause catalog, write twice more, and read again. The copy is old. Heal it, and it catches up.
+---
+## What it does
+
+The shop writes orders into tables that are good for writing. The start page wants “the ten best sellers this week”, which takes a slow query over all of them. A read model listens to each change and keeps a table that has the answer ready.
+
+::table
+It takes in | It gives back
+Events from a [Kafka](block:kafka) topic | Rows in its own tables
+`GET /items`, `GET /stats` | Answers from its copy
+`GET /projection/status` | How far behind it is
+`POST /projection/rebuild` | Nothing at once: it starts over and reads all events again
+::
+
+## What it expects
+
+- [Kafka](block:kafka), in consume mode. RabbitMQ and NATS cannot be connected, because it must be able to read old events again.
+- A [PostgreSQL](block:postgres) for its tables. MySQL can be drawn, but not generated.
+- A service that publishes an event for each change, best with **Delivery: outbox**. With direct delivery an event can get lost, and then the copy is wrong for good. The review calls this `read-model-dual-write`.
+
+It does not have to know the service that writes. It only knows the topic.
+
+## What Covise writes
+
+`app/projection.py` is yours: one function for each kind of event, which changes your tables. `app/routes.py` has the questions. In `gen/projection.py` the position in the topic is saved in the same transaction as your change. So each event counts once, even after a crash. That is what makes sums and counters safe.
+
+::ask log
+You find a mistake in your function: it counted cancelled orders. You fix it. What about the numbers of the last month?
+- They stay wrong, since those events have been read :: Kafka keeps events after they are read. That is the difference from a queue.
++ You rebuild: it empties its tables and reads the old events again :: With the fixed function, the old events give the right numbers. This works as far back as the topic keeps its events, 168 hours by default.
+- You correct them by hand, with an UPDATE for each of the wrong rows :: You could. But you would have to know which ones, and the events know it better.
+::
+
+## When it goes wrong
+
+- It stops: reading the copy fails, writing goes on. When it returns, it continues where it was.
+- It is behind: a customer places an order and does not see it in the list for a moment. Show the page from the writer in that case, or wait until the copy has caught up.
+- An event always fails: the copy stops at this event, because leaving it out would make the numbers wrong. It gets older until you fix the function.
+
+## Leave it out when
+
+One database answers everything fast enough. Two copies are twice as much to run, and they are never quite the same.
+
+::note idea
+Splitting writing from reading is called *CQRS*. The price is [replication lag](replication-lag) that you built yourself. The lesson [Do the work before anyone asks](doc:precompute) shows when it is worth it.
+::
+
+## Practice
+
+::ask consistency-models
+A user changes their name and lands on their profile page, which reads from the read model. The old name is still there. What is the best repair?
+- Make the read model faster :: It would happen less often, and never stop.
++ After a change, read this one page from the writer :: The user is the only one who knows about the change. Everyone else can live with a second of delay.
+- Let the writer wait until every read model has the event before it answers :: Then writing fails when a read model is down. You would have tied together what you wanted to separate.
+::

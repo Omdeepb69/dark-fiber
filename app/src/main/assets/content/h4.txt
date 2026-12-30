@@ -1,0 +1,516 @@
+=== guide g-draw
+title: Draw
+goal: Blocks, connections and settings: the whole design on one canvas.
+strand: 3
+min: 4
+teaches: covise-canvas
+---
+In VS Code, open an empty folder and run **Covise: New System** from the command palette. You get a canvas and a file called `system.yaml`. In this app the canvas is the second tab. It is the same canvas, with the same blocks and the same rules.
+
+::table
+You want to | On the computer | On the phone
+Add a block | Drag it from the library | Open Blocks and tap it, or drag it up
+Connect two | Drag from the edge of one to the other | The same, or tap a block and choose Connect
+Change a setting | Click it, then Configure | Tap it, then Configure
+Read about a block | Click it, then Learn | Tap it, then Learn or Handbook
+Remove it | Press Delete | Tap it, then the bin
+Take a step back | Ctrl Z | The arrow at the top
+::
+
+While you drag, the blocks that can be reached light up. If you let go on one that cannot be connected, Covise says why. It also sets the direction and the protocol for you. You never choose “SQL” or “AMQP” yourself: two blocks have only one way to talk.
+
+A **dashed** line is asynchronous. The sender does not wait.
+
+## Give things good names
+
+The name of a block becomes a folder, an address and a part of your code. `orders` is better than `api-2`. Rename it on the canvas, and all connections follow. The code you have already written does not, so do it early.
+
+## Practice
+
+::ask covise-canvas
+You drag from PostgreSQL to a service. Covise connects them and the arrow points from the service to the database. Why?
+- It is a mistake of the canvas :: It is on purpose. It also works when you drag from the other side.
++ The arrow shows who makes the call :: A database never calls a service. Covise takes the only direction that has a meaning.
+- The arrow shows the way the data takes, and data mostly flows from the service into the database :: Data flows both ways here. A read brings it back.
+::
+
+=== guide g-review
+title: Read the design review
+goal: 37 checks that run while you draw. Each one is a mistake that somebody has already paid for.
+strand: 3
+min: 9
+teaches: covise-review
+---
+The review is at the right on the computer, and under Review at the top on the phone. An **error** stops Generate. A **warning** will hurt you under load or on a bad day. An **info** is a choice that you should make on purpose.
+
+## The way in
+
+- `no-entrypoint`: there is no gateway, so nobody outside can reach the system.
+- `duplicate-route`: two services have the same prefix behind the gateway. Give each its own.
+- `unreachable`: nothing calls this service.
+- `single-replica`: one copy only. A crash or a release takes it offline.
+- `websocket-unreachable`: no gateway leads to the WebSocket service.
+- `web-strip-prefix` and `web-route-mismatch`: a web app has one address, and it has to know it. Do not cut the prefix off, and do not give it two.
+- `web-calls-unsupported`: a web app may only call your own services.
+
+## Messages
+
+- `no-consumer`: messages go into a queue that nobody reads.
+- `no-publisher`: somebody waits for messages that nobody sends. Often it is only a typing mistake in the name of the queue.
+- `idle-worker`: a worker without an input.
+- `outbox-needs-database`: the outbox is a table, so the sender needs a PostgreSQL.
+
+## Databases
+
+- `connection-budget`: all pools together may open more connections than the database allows. Covise multiplies replicas, processes and pools for you.
+- `shared-database`: two services use one database. Fine in a small team, difficult later.
+- `needs-postgres`: this pattern does not work with MySQL.
+- `pooler-without-database`, `pooler-several-databases`, `pooler-unused`: a pooler stands between callers and exactly one database.
+- `replica-without-primary`, `replica-only`, `replica-unused`: a replica needs a primary, a writer needs the primary too, and somebody should read from the copy.
+- `idempotency-needs-database`: the answers that are played again have to be kept somewhere.
+
+## Calls between services
+
+- `sync-cycle`: A calls B and B calls A. Under load they wait for each other.
+- `deep-sync-chain`: more than three calls in a row. The times add up, and the failures too.
+- `external-in-request-path`: a visitor waits for somebody else's service.
+- `external-placeholder-url`: it is set to real, and the address is still the example.
+- `external-unused`: nobody calls it.
+
+## Sagas and read models
+
+- `saga-needs-database`, `saga-no-participants`: a saga needs a memory, and something to coordinate.
+- `saga-participant-not-idempotent`: a step that is repeated would run twice.
+- `auth-saga-participant`: the service wants a login, and a saga has none.
+- `read-model-needs-database`, `read-model-no-topic`: it needs tables and a topic.
+- `read-model-dual-write`: events can get lost on the way, and then the copy is wrong for good.
+- `read-model-retention`: how far back a rebuild can go.
+
+## The rest
+
+- `websocket-no-fanout`: several replicas without Redis. Some messages do not arrive.
+- `auth-jwks-url`: logins come from a provider, and its address is missing.
+
+Tap a finding on the canvas to see where it is and why it matters. The lesson [A second pair of eyes](doc:covise-review) goes through some of them slowly.
+
+## Practice
+
+::ask covise-review
+The review says `shared-database` as an info. Your team has three people. What do you do?
+- Split the database, because the review must be empty before you may go on :: It is an info. An empty review is not the goal.
++ Keep it, and remember why :: Two services of the same small team can share one. When two teams own them, you split.
+- Turn the check off :: You cannot, and you would miss it on the day it matters.
+::
+
+=== guide g-generate
+title: Generate
+goal: The drawing becomes a project that starts. What belongs to Covise, and what belongs to you.
+strand: 3
+min: 5
+teaches: covise-generate
+---
+Press **Generate** and the files appear next to `system.yaml`:
+
+::code text
+docker-compose.yml            all containers and how they find each other
+infra/gateway/nginx.conf      the gateway
+services/api/app/             your code
+services/api/gen/             Covise's code
+services/api/migrations/      the steps that build your tables
+.env.example                  every secret the system reads
+::
+
+::table
+Folder | Whose is it? | When you generate again
+`gen/`, `infra/`, `docker-compose.yml` | Covise | It is written anew
+`app/`, `requirements.txt`, `migrations/versions/` | Yours | It is left alone
+::
+
+If you change a file in `gen/` by hand, Covise notices and keeps your change instead of throwing it away. It tells you so. But then that file no longer follows the drawing, so it is better to put your code into `app/`.
+
+When you add a queue later, Covise adds an empty handler at the end of your `handlers.py`. That is the only time it writes into your files.
+
+## What is already in it
+
+Every service starts with things that people usually add after the first accident: it waits for its database when it starts, says whether it is healthy, writes logs with the id of the request, sends traces, stops cleanly, and does not run as root.
+
+On the phone you can look at all these files. Tap a block and choose **Open config** or **Open code**. They come from the real generator, so you see exactly what you would get on the computer.
+
+## Practice
+
+::ask covise-generate
+You want every answer of your service to have an extra header. Where do you write that?
++ In a file under `app/` :: It is yours, and Generate does not touch it.
+- In `gen/main.py`, because that is where the service starts and it is only one line :: It works until you change the drawing. Then Covise has to choose between your line and its own.
+- In `docker-compose.yml` :: That file describes containers and knows nothing about answers.
+::
+
+=== guide g-live
+title: Run and watch
+goal: The drawing turns into a dashboard. Every number is measured on the connection it stands on.
+strand: 3
+min: 6
+teaches: covise-live, tracing
+---
+Press **Run**. On the computer Docker builds and starts the containers, and after a minute or two the drawing begins to move. Open `http://localhost:8080` and do something.
+
+On the phone there is no Docker. The app plays the system itself. See [what the phone can and cannot do](doc:g-phone).
+
+## What you see
+
+- **On each block**: whether it is healthy, how many copies run, and its most important number. For a service that is requests per second and the time for 95 of 100 of them. For a queue it is how many messages wait.
+- **On each connection**: how often it is used, how long it takes, and how much fails. The dots move as fast as the traffic.
+- **A dashed line that you did not draw**: your code calls something that is not in the design.
+
+## Follow one request
+
+Open **Requests** below the canvas and tap one. You see a bar for each step, and how long it took. **Replay on diagram** lets the request run through the drawing once more. On the phone, press **Send**, choose a request, and go through it step by step. Each step says what is carried and what comes back.
+
+## Look back
+
+Drag the timeline to see the last 15 minutes again. This is how you find out what happened first, after something has gone wrong. **Logs** can be filtered by block and by request, and **Events** lists crashes, restarts and dead letters.
+
+::ask tracing
+A request takes 900 ms. In the waterfall the step in the database takes 20 ms, and the bar of the service is 880 ms long with nothing under it. Where is the time?
+- In the database :: Its bar is short.
++ In the service itself, or in waiting for something that is not drawn :: The service computes, or it waits for a free connection. Look at the pool on the connection and at the CPU.
+- In the network between the two, since that is the only thing which has no bar of its own :: Between two containers that is a fraction of a millisecond.
+::
+
+=== guide g-load
+title: Put it under load
+goal: Find out how much it takes, what gives in first, and whether you could have known.
+strand: 3
+min: 6
+teaches: covise-load
+---
+Three tools answer three questions.
+
+::table
+Tool | The question | What happens
+Send load | What does it look like when it is busy? | One steady rate for a while, and you watch
+Benchmark | How much can it take? | The rate goes up in steps until something gives in
+Predict | Could I have known that? | Covise adds up the limits from your settings and a short measurement
+::
+
+A step of the benchmark has failed when 95 of 100 requests no longer stay under half a second, when more than 1 in 100 fails, when requests are refused, or when a queue only grows. The last one is easy to forget: the visitors are happy, and the work behind them falls back more and more.
+
+Requests come at a fixed rate, whether or not the system keeps up. Real visitors do the same. They do not wait for each other.
+
+## The prediction is a sum you can do yourself
+
+- **Pool**: replicas × processes × pool × 2, divided by the time of one request.
+- **CPU**: replicas × processes, divided by the CPU time of one request.
+- **Rate limit** of the gateway.
+- **Workers**: replicas × prefetch, divided by the time for one message.
+
+The smallest of them is the answer. The others do not matter until you have raised it.
+
+On the phone all three are under **Measure**. The numbers there come from the simulation. They are good for comparing two designs, and they do not tell you how fast *your* code is.
+
+## Practice
+
+::num tol=0.05 unit=requests/s concept=littles-law
+A service has 2 replicas with 1 process each. The pool is 5, and as many again are allowed. A request holds its connection for 100 ms. What does the pool allow?
+= 200
+2 × 1 × 5 × 2 = 20 connections. Each one serves 10 requests a second. 20 × 10 = 200.
+::
+
+::ask covise-load
+The benchmark stops at 200 a second because of the pool. The CPU would allow 260. You double the pool. What do you measure now?
+- About 400, twice as much as before :: Twice the pool allows 400. But the next limit comes earlier.
++ About 260 :: The CPU is now the smallest number. Each repair only takes you to the next limit.
+- 200 as before :: The pool was the limit, and you raised it.
+::
+
+=== guide g-chaos
+title: Break it on purpose
+goal: Five ways to hurt a running system. All of them end by themselves.
+strand: 3
+min: 5
+teaches: covise-chaos
+---
+::table
+Fault | On | It is like
+Crash | A block | One copy dies and comes back later
+Stop | A block | All copies are gone
+Pause | A block | It accepts requests and never answers
+Delay | A connection | A bad network, or a partner on another continent
+Loss | A connection | A broken cable: some of it does not arrive
+::
+
+On the computer the command is **Covise: Inject a Fault**. On the phone it is **Break**. A fault has a red mark on the drawing while it lasts, and it ends after a minute unless you choose another time. You can take it back earlier.
+
+## Do it like an experiment
+
+1. Say what you expect. “If one replica dies, nobody notices.”
+2. Let some traffic run, and look at the normal numbers.
+3. Break one thing. Only one.
+4. Compare it with what you said.
+
+The third fault, *pause*, teaches the most. A dead service refuses at once, and everyone knows where they are. A paused one takes your request and says nothing. Then it depends on your timeouts whether one bad block takes the others with it.
+
+Covise does not break an external API that is set to real. It belongs to somebody else. Set it to mock first.
+
+## Practice
+
+::ask chaos-engineering
+You stop Redis. The start page returns 500, although PostgreSQL has everything it needs. What have you learned?
+- That Redis has to run twice :: That might come later. The more important thing is in your code.
++ That your code cannot live without its cache :: Catch the error and read from the database. It will be slower, and it will work. Then try whether the database can carry it.
+- Nothing, because without Redis no system of this kind is able to work :: A cache should be something you can do without.
+::
+
+=== guide g-patterns
+title: Switch a pattern on
+goal: Timeouts, retries, circuit breakers, idempotency keys, outbox: one setting each, and code you can read.
+strand: 3
+min: 6
+teaches: covise-patterns
+---
+Many protections are only a setting in Covise. Turn one on, generate, and read what changed in `gen/`. That is one of the best ways to learn a pattern.
+
+::table
+Pattern | Where | It helps when
+Timeout | HTTP connection | The other side never answers
+Retries | HTTP connection | A single request gets lost
+Circuit breaker | HTTP connection | The other side is down for longer
+Idempotency keys | FastAPI service | The same request comes twice
+Delivery: outbox | Connection to RabbitMQ or Kafka | The broker is down after you have saved
+Dead letters | Any broker, always on | One message fails every time
+Replay delay | PostgreSQL replica | You want to see where old data hurts
+Rate limit | Gateway | One client wants too much
+::
+
+They belong together. Retries without a key can do something twice. Retries without a breaker make a sick service sicker. A timeout without a plan only turns a slow error into a quick one.
+
+## A way to try it
+
+Put a [service](block:fastapi-service) in front of an [external API](block:external-api) on the canvas. Pause the API and send a few requests: each waits for 5 seconds. Set the timeout to 1 second and do it again. Then turn the breaker on, and watch how the sixth request is refused at once.
+
+The lesson [Patterns you can switch on and read](doc:covise-patterns) shows the code of some of them.
+
+## Practice
+
+::ask retry
+A service answers 503 because it has too much to do. Every caller repeats each failed request 3 times. What happens?
+- The requests get through in the end, because each one now has four chances :: Each chance is one more request for a service that already has too many.
++ It gets up to four times the load, just when it can take the least :: This is a retry storm. Waiting longer between attempts, a random part in the wait, and a breaker stop it.
+- Nothing changes :: The number of requests has changed a great deal.
+::
+
+=== guide g-code
+title: Your code and the drawing
+goal: Covise reads the code you write and tells you when it no longer fits the design.
+strand: 3
+min: 4
+teaches: covise-review
+---
+You draw a connection to the cache and never use it. Or you call a service that you have not drawn. In most projects nobody finds out. Covise reads the Python files under `app/` whenever you save. It does not run them.
+
+- `code-unknown-name`: you use a client that the design no longer has. After the next Generate your code breaks.
+- `code-missing-handler`: there is a queue and no function for it. The worker does not start.
+- `code-unused-connection`: it is in the drawing, and no code uses it.
+- `code-undeclared-call`: your code calls something that is not in the drawing.
+- `code-bypass` and `code-raw-client`: you made your own client, so timeouts, retries and traces are missing.
+- `code-unknown-route`: you call a path that the other service does not have.
+
+## Jump between the two
+
+Double-click a block and its code opens next to the drawing. Double-click a connection to land on the line that uses it. In the code there is a small line above each function that says who calls it, and while the system runs it also shows how often and how fast.
+
+On the phone, **Open code** shows the same line. The check of your own code needs the computer, because your code is there.
+
+## Practice
+
+::ask covise-review
+The code uses its own `httpx.get("http://stock:8000/items")` instead of the client that Covise made. It works. What is missing?
++ The timeout from the design, the retries, and a trace of the call :: The generated client brings all three. And if you rename the block, your address is wrong.
+- Nothing, since it is the same call to the same address :: On a good day you see no difference. The bad day shows it.
+- The password :: Between these two blocks there is none.
+::
+
+=== guide g-security
+title: Logins and secrets
+goal: Turn authentication on, protect the routes that need it, and keep keys out of the design.
+strand: 6
+min: 5
+teaches: authn-authz
+---
+Click a [service](block:fastapi-service) and set **Authentication**.
+
+::table
+Setting | Who checks the password? | Good for
+`none` | Nobody | Services that only other services call
+`jwt-secret` | Your own `/login` route | You have your own users
+`jwt-jwks` | A provider such as Keycloak or Auth0 | You do not want to store passwords
+::
+
+This alone protects **nothing**. A route asks for a login only if it asks for the user:
+
+::code python
+@router.post("/orders")
+async def place_order(body: OrderIn, session: DbSession, user: CurrentUser):
+    order = Order(owner_id=user.id, item=body.item)
+::
+
+Without a valid token the caller now gets 401. With `require_role("admin")` a user without this role gets 403. Covise warns you about each route that changes something and does not ask for a user. If that is on purpose, write `# covise: public` above it.
+
+When your service calls another one, it passes the token of its caller on. A [saga](block:saga) has no caller any more when it runs its steps, so it cannot do that. The review tells you.
+
+## Secrets
+
+Passwords and keys do not go into `system.yaml`. The design holds only the *name* of a variable. The value goes into `.env`, which git ignores. `.env.example` lists all the names. The passwords in a new project are made for your own computer and nothing else.
+
+## Practice
+
+::ask authn-authz
+You have turned on `jwt-secret` and generated. You call `DELETE /items/5` without a token. What do you get?
+- 401, because the service now has authentication :: The service has the tools. This route does not use them yet.
++ The item is deleted :: The route does not ask for a user. Add `user: CurrentUser`, and check that the item belongs to them.
+- 403, because you have not got the right role for deleting :: Roles are only checked where you ask for one.
+::
+
+=== guide g-agent
+title: Work with an AI agent
+goal: The agent gets the same tools as you: it draws, generates, runs, measures and breaks.
+strand: 3
+min: 4
+teaches: covise-mcp
+---
+Run **Covise: Connect an AI Agent (MCP)**. It copies a command. Paste it into a terminal in your project, and an agent such as Claude Code can use Covise.
+
+What you can ask it for:
+
+- “Add a worker that sends mails, and connect it.” You see the block appear on your canvas.
+- “Why is the start page slow?” It reads the live numbers and traces of the running system.
+- “What happens if the database stops for a minute?” It sends load, breaks the database, and tells you.
+- “Interview me about a news feed.” It asks, you draw, and it goes through your design.
+
+Its changes pass the same rules as yours. A connection that you could not draw, it cannot draw either. After each change it gets the design review back.
+
+## Stay the one who decides
+
+An agent is quick at building and just as quick at building the wrong thing. Before it generates, look at the drawing. After it has written code, look at the code check. Ask it for numbers from the running system, not for an opinion.
+
+This is the one part of Covise that the phone cannot show, because the agent works on the files of your computer. The interview questions are on the canvas under **Task**, and you go through the points yourself.
+
+## Practice
+
+::ask covise-mcp
+The agent says: “I added a cache, so the page is faster now.” What do you ask?
+- Which cache it has chosen, and whether there is another one that would be faster still :: That comes later, if it matters.
++ To run the benchmark before and after :: Covise can do both. If the numbers do not get better, the cache is only one more thing that can go wrong.
+- Nothing, since a cache always helps :: It helps when the same thing is read often, and when reading was the slow part.
+::
+
+=== guide g-practice
+title: Challenges and interviews
+goal: Designs that fail, a goal under load, and a strict judge. Then questions without one right answer.
+strand: 3
+min: 4
+teaches: covise-load
+---
+## Challenges
+
+A challenge gives you a design that does not reach its goal. You change it and let it be graded. The judge sends real load, breaks something in the middle, and counts.
+
+- **front-door**: a partner sends 150 requests a second from one server and gets errors. The limit has to stay on.
+- **lose-a-replica**: a copy crashes at 40 requests a second. Fewer than 2 in 100 may fail.
+- **slow-partner**: a third party gets 3 seconds slower. Your own pages have to stay fast.
+
+On the canvas, open the list of designs at the top and choose one. On the computer the command is **Covise: Start a Challenge**. The [lab](mission:lose-a-replica) of this app has more of this kind.
+
+## Interviews
+
+Four questions: a link shortener, notifications, a checkout, a news feed. You ask for the numbers, you draw, and you explain. At the end you go through a list of points that a good answer has. On the computer an agent plays the other side.
+
+The list is not a mark. A design can be good and leave a point out, if you can say why.
+
+## Practice
+
+::ask estimation
+The interviewer says: “Design a news feed.” What do you do first?
+- Draw a gateway, because every design begins with one :: You would be drawing before you know the question.
++ Ask how many people read and write, and what may be late :: The numbers decide nearly everything after that. A feed for a thousand people is one table.
+- Name the database you want to use, and give two good reasons why it is the best one for this :: Best for what? You do not know the load yet.
+::
+
+=== guide g-yaml
+title: The file behind it
+goal: The design is a text file. You can read it, compare it, review it, and send it to someone.
+strand: 3
+min: 4
+teaches: covise-yaml
+---
+Everything on the canvas is in `system.yaml`. The canvas is a view of this file. If you change the file, the canvas follows, and the other way round. Your comments stay.
+
+::code yaml
+version: 1
+name: shop
+nodes:
+  gateway:
+    type: nginx
+  orders:
+    type: fastapi-service
+    config:
+      replicas: 3
+  db:
+    type: postgres
+edges:
+  - from: gateway
+    to: orders
+  - from: orders
+    to: db
+    config:
+      poolSize: 10
+::
+
+Only what differs from the default is written down. That makes it short, and it makes changes easy to see. “poolSize: 5 → 10” in a pull request says more than two pictures.
+
+## Between phone and computer
+
+On the phone, open **Text** in the list of designs. There you can share the file or paste one. A design that you draw on the train opens in Covise on your computer, and one from work opens here. That is also how the [first project](doc:pr-first) checks what you have built.
+
+## Practice
+
+::ask covise-yaml
+You delete `db` from the nodes and forget the edge from `orders` to `db`. What happens?
+- The edge is deleted as well :: On the canvas it would be. In the text you are the one who decides.
++ Covise says that the connection names a block that does not exist :: You see it at the right line, and the canvas waits until it is repaired.
+- The database is made again, because something is still connected to it :: Covise does not guess what you wanted.
+::
+
+=== guide g-phone
+title: What the phone can and cannot do
+goal: Which parts here are the real Covise, and which are played.
+strand: 3
+min: 3
+teaches: covise-limits
+---
+::table
+On the phone | Is it the real thing?
+The canvas, the blocks, the settings | Yes, Covise's own code
+Which connections are allowed | Yes
+The design review | Yes, all 37 checks
+The generated files | Yes, from the real generator
+The capacity prediction, challenges and interview questions | Covise's own rules
+The running system | No, it is simulated
+::
+
+There is no Docker on a phone, so the app plays the system. It reads the generated files, and builds a model with the same routes, pools, timeouts, limits, queues and retries. Then real requests go through this model, and Covise's own live view shows them.
+
+The *behaviour* follows the generated code: what is refused, what is repeated, what gets lost, what waits. The *speeds* are assumed. A query takes a few milliseconds here because I wrote that number down, not because someone measured your machine. So compare designs with each other, and do not take a number from here into a meeting.
+
+The starter code does not use every connection. Where it does not, the canvas has an example route, marked **example**. What really is in the generated file you see under **Open code**.
+
+What needs the computer: your own code, the check of it, real containers, and the agent.
+
+## Practice
+
+::ask covise-limits
+On the phone your design holds 300 requests a second. What do you know?
+- That it holds 300 on a server :: The speeds are assumed. Your code and your machine are different.
++ Which part gives in first, and that another design holds more or less than this one :: That is what a model is good for. For the real number, run the benchmark on the computer.
+- Nothing at all, because a simulation has got nothing to do with the real system :: It follows the same limits and rules. The kind of failure is usually right.
+::

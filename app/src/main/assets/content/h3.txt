@@ -1,0 +1,473 @@
+=== node n-redis
+title: Redis
+goal: A very fast memory for things you may lose. It keeps answers close, counts, and passes short messages on.
+strand: 8
+min: 7
+teaches: caching
+demo: fastapi-service>redis
+send: GET /cache/items
+steps: Send GET /cache/items twice. The first asks the database, the second does not. | Compare the two times. | Tap cache and open Inside: the key, its value, and how long it still lives. | Open Break, stop cache, and send again. What does the visitor get?
+---
+## What it does
+
+It keeps values in memory, each one under a name. Reading one takes a fraction of a millisecond, and a single Redis answers about a hundred thousand times a second. The price is that memory is small, and that it is empty after a restart unless you change that.
+
+::table
+It takes in | It gives back
+A key, a value, and how long it may live | OK
+A key | The value, or nothing
+“Add one to this number” | The new number, right even when many ask at once
+A message on a channel | The message, to all who listen at that moment
+::
+
+## What it expects
+
+A [service](block:fastapi-service), a [worker](block:worker) or a [WebSocket service](block:websocket-service). It never calls anyone.
+
+It also expects that you can live without each value in it. When the memory is full, it throws out what was not used for the longest time. If you have a value that you may not lose, it belongs in [PostgreSQL](block:postgres).
+
+## What people use it for
+
+- **A cache.** Look in Redis first. If the value is there, use it. If not, ask the database and store the answer with a time limit. This is called *cache-aside*.
+- **Counting and limits.** How many requests has this user sent in this minute?
+- **Passing on.** The WebSocket service sends each message through it to the other replicas.
+
+## What Covise writes
+
+The container without a disk, a client called `CacheRedis`, and an example route in your service that uses the cache.
+
+## When it goes wrong
+
+- A value has no time limit. It is right today, and wrong for ever after the first change.
+- A very popular key runs out. In the same moment a thousand requests find nothing, and all of them ask the database. That is a [stampede](stampede).
+- It stops. If your code does not catch the error, visitors get a 500, although the database has the answer. Catch it, and go on without the cache.
+- It is full and may not throw anything out. Then writing fails. Covise sets it to throw out.
+
+## Leave it out when
+
+The database is fast enough. A cache gives you a second place where a value can be wrong, so there should be a reason for it.
+
+::note idea
+Every cache is a copy, and a copy can be old. You choose how old. The lesson [The next best query is a cached one](doc:cache) lets you try different sizes and time limits.
+::
+
+## Practice
+
+::ask caching
+95 of 100 reads come from the cache. Now it stops. How much more work does the database get?
+- 5% more, since that is what was missing before :: It did the 5. Now it has to do all 100.
+- 95% more :: Compare what it does now with what it did: 100 instead of 5.
++ Twenty times as much :: Before, 5 of 100 reads reached it. Now all of them do. A database that was sized for the quiet days will not survive that.
+::
+
+::ask invalidation
+Someone changes the price of an item. The old price is in the cache for another 60 seconds. What is the simplest good repair?
++ Delete the key after saving the new price :: The next reader finds nothing and fetches the new price. The time limit stays, for the day on which the delete fails.
+- Set the limit to one second for everything :: Then the cache hardly helps any more.
+- Write the new price to the cache first, and then save it in the database a little later :: If saving fails, the cache shows a price that never existed.
+::
+
+=== node n-elasticsearch
+title: Elasticsearch
+goal: It finds texts that mention a word, the best ones first, even if the word is misspelled.
+strand: 4
+min: 6
+teaches: inverted-index
+demo: fastapi-service>elasticsearch
+send: POST /search/documents
+steps: Send POST /search/documents to add a text. | At once, send GET /search and look for a word of it. If it is not there yet, wait a second. | Tap search and open Inside to see what is stored.
+---
+## What it does
+
+A database can tell you which rows are *equal* to “kettle”. A search is a different question: which texts mention kettles, perhaps as “kettels”, and which of them fits best? Elasticsearch splits each text into words and keeps a list for every word: these documents contain it. A search reads a few short lists instead of all texts.
+
+::table
+It takes in | It gives back
+A document with an id | “Stored”, and it can be found within a second
+Some words | Documents, the best first, each with a score
+A word with a small mistake | Still the right ones, if you allow it
+::
+
+## What it expects
+
+A [service](block:fastapi-service) that asks, and usually a [worker](block:worker) that fills it. It should never hold the only copy of something. The real data is in your [database](block:postgres), and the index can be built again from it at any time.
+
+## How to fill it
+
+Two ways. The first looks easier: save in the database and in the index, in the same request. When one of them fails, they no longer agree, and nobody notices.
+
+The second is better. The service saves in the database, and a message about it goes out through a broker with **Delivery: outbox**. A worker reads the message and puts the document into the index. If the index is down, the message waits.
+
+## What Covise writes
+
+The container, with 512 MB for its heap, and a client called `SearchElastic` in your service. No starter route uses it. The one on the canvas in this app is taken from Covise's own tests, and is marked as an example.
+
+## When it goes wrong
+
+- You store something and look for it at once, and it is not there. It appears with the next *refresh*, once a second.
+- You gave a field the wrong type. You cannot change it. You build a new index and switch to it.
+- The disk is nearly full: a real cluster stops accepting writes.
+- It needs much memory. On a laptop it is the heaviest of all the blocks.
+
+## Leave it out when
+
+You look things up by id, or you have a few thousand short texts. PostgreSQL has a text search of its own that is good enough for a long time.
+
+::note idea
+The list of documents for each word is an [inverted index](inverted-index). The lesson [Words and meanings](doc:search) builds one, and the task [in the lab](task:inverted-index) lets you write it.
+::
+
+## Practice
+
+::ask inverted-index
+Why is `LIKE '%kettle%'` slow in a database with a million texts, when the search engine is fast?
+- The search engine keeps everything in memory :: Not everything, and memory alone would still mean reading a million texts.
++ The database has to read every text, the engine only reads the list for “kettle” :: The work was done when the text was stored. The question itself is then cheap.
+- `LIKE` compares the texts letter by letter, and it cannot use more than one core for that :: With many cores it would be a little faster and still read everything.
+::
+
+::ask dual-write
+Items are missing from the search, but they are in the database. What do you suspect first?
+- The scores are wrong :: Then they would be found, only far down the list.
++ Writing to the index failed after the database had said yes :: This is what happens when one request writes to two places. Send the change through an outbox, and fill the index again once.
+- The refresh is turned off :: Possible. But then *all* new items would be missing.
+::
+
+=== node n-qdrant
+title: Qdrant
+goal: It finds things that are similar in meaning, by comparing long lists of numbers.
+strand: 4
+min: 6
+teaches: vector-index
+demo: fastapi-service>qdrant
+send: POST /vectors/points
+steps: Send POST /vectors/points a few times with different words. | Send POST /vectors/search with a word that is close to one of them. | Look at the scores: the nearest comes first, even if no word is the same.
+---
+## What it does
+
+A model turns a text or a picture into a list of numbers, a *vector*. Things with a similar meaning get similar numbers. “Kettle” ends up near “teapot” and far from “bicycle”. Qdrant stores these lists, and for a new one it finds the nearest ones.
+
+::table
+It takes in | It gives back
+A vector with an id and some fields | “Stored”
+A vector to compare with | The nearest points, each with a score
+A filter such as “only in stock” | The nearest among those
+::
+
+## What it expects
+
+A [service](block:fastapi-service) or a [worker](block:worker) that brings the vectors. Qdrant does not make them. Your code calls a model, which is often an [external API](block:external-api), and passes on the numbers. The vectors have to come from the same model, or comparing them has no meaning.
+
+When you create a collection you fix how long the vectors are and how the distance is measured. Neither can be changed later.
+
+## What Covise writes
+
+The container and a client called `VectorsQdrant`. There is no starter route. On the canvas in this app a small function makes 8 numbers from the letters of a word, so that you can see it work. A real model makes several hundred and understands far more.
+
+## When it goes wrong
+
+- You change to a newer model and keep the old vectors. The answers get strange, and there is no error. Compute all vectors again.
+- It misses one that was nearer. The search is *approximate*: it skips most comparisons, and that is why it is fast.
+- Memory runs out. Count it beforehand: a million vectors of 768 numbers, 4 bytes each, are about 3 GB before the index.
+
+## Leave it out when
+
+You look for exact words, which is what [Elasticsearch](block:elasticsearch) or the database is for. Or when you have a few thousand vectors. Then comparing with every one of them is fast enough.
+
+::note idea
+Finding the nearest without comparing with all of them is done with a graph: from each point you jump to a neighbour that is closer. The lesson [Words and meanings](doc:search) shows it, with what it costs in [recall](vector-index).
+::
+
+## Practice
+
+::num tol=0.06 unit=GB concept=vector-index
+You have 2 million texts. Each vector has 1000 numbers of 4 bytes. How much memory do the vectors alone need?
+= 8
+2 000 000 × 1000 × 4 bytes = 8 000 000 000 bytes, so 8 GB. The graph for searching comes on top.
+::
+
+::ask
+A customer types an article number, “KT-4471”. Is this a job for the vector search?
+- Yes, because it finds everything that is similar, and the right article is the most similar of all :: It finds articles that are *like* it. The number is only a few letters to the model, and KT-4417 looks nearly the same.
++ No, look it up exactly :: An index in the database finds this one in a moment, or tells you for certain that it does not exist.
+- Yes, if you use longer vectors :: More numbers do not turn “similar” into “equal”.
+::
+
+=== node n-rabbitmq
+title: RabbitMQ
+goal: A queue. It holds each message until one worker says that the work is done.
+strand: 9
+min: 7
+teaches: message-queue
+demo: worker>rabbitmq
+send: POST /items
+steps: Send POST /items and follow the message into mq and on to worker. | Open Break and pause worker. Send a few more, and look Inside mq. | Heal it. The messages are still there and are now handled. | Now set the worker to 3 replicas and watch who takes which.
+---
+## What it does
+
+One side puts a message in, the other side takes it out. In between it may lie there for a millisecond or for a night. The two sides never meet: the sender does not wait, and does not have to know whether anyone is there.
+
+::table
+It takes in | It gives back
+A message for a queue, from a publisher | “I have it”
+A consumer that is ready | The next message, for this consumer alone
+“Done” from the consumer | Nothing: the message is deleted
+No “done”, and the consumer is gone | The same message, to another consumer
+::
+
+## What it expects
+
+Two connections. One in **publish** mode from a [service](block:fastapi-service) or [worker](block:worker). One in **consume** mode, usually from a worker. Both name the same queue. If one of them is missing, the review says `no-consumer` or `no-publisher`.
+
+On the canvas both arrows point *to* RabbitMQ, also the one from the worker. The worker opens the connection and asks for messages. RabbitMQ calls nobody.
+
+## What Covise writes
+
+- For the sender: `publish_tasks(...)`, a function for each queue.
+- For the receiver: `handle_tasks(...)` in your file, and the loop around it.
+- A second queue for each one, `tasks.dlq`, where messages go that failed every time.
+- Queues that survive a restart, and a page for managing them on port 15672.
+
+## The settings that matter most
+
+- **Prefetch**: how many messages one consumer may hold at the same time. Ten by default. For long work choose 1, or one worker sits on nine messages while another has none.
+- **Max retries**: how often before the message goes to the dead letters.
+- **Delivery**: *direct* sends after your data is saved. *Outbox* saves both together and sends later. Use it when losing a message would hurt.
+
+## When it goes wrong
+
+- The consumer is slower than the sender: the queue grows. Watch its depth, because nobody gets an error.
+- RabbitMQ stops: with direct delivery the request fails with 500, although the row is already saved. With the outbox it succeeds.
+- A message arrives twice. Your handler has to notice.
+
+## Leave it out when
+
+Several systems need the same message, or you want to read old ones again. That is [Kafka](block:kafka). And if the visitor needs the result, no queue helps.
+
+::note idea
+A queue *decouples*: in time, because the other side may be asleep, and in speed, because it may be slower. The lesson [I'll do it in a moment](doc:queues) is about when that is worth it.
+::
+
+## Practice
+
+::ask message-queue
+Two workers read from the same queue. One message arrives. Who gets it?
+- Both of them :: That is what happens with two *consumer groups* in Kafka. Here a message is work, and the work is done once.
++ One of them :: They compete for the messages. That is why adding workers makes the queue shorter.
+- The one that was started first, and the other one only when that one is busy :: RabbitMQ takes turns among those that have room.
+::
+
+::ask dead-letter
+One message contains a broken date, and the handler fails on it every time. What happens without a queue for dead letters?
++ It is tried again for ever, and stands in the way of the others :: Such a message is called *poison*. With a dead-letter queue it is set aside after a few attempts, and you can look at it in the morning.
+- RabbitMQ sees that it is broken and deletes it :: It does not look inside. To RabbitMQ a message is just bytes.
+- The worker stops, and somebody has to repair the message by hand before it can start again :: Nobody would know which one it is.
+::
+
+=== node n-nats
+title: NATS
+goal: A small and quick messenger. Senders use a subject, and whoever is interested listens to it.
+strand: 9
+min: 6
+teaches: delivery-semantics
+demo: worker>nats
+send: POST /items
+steps: Send POST /items and follow the message over bus. | Open Break, stop worker, and send two more. | Look Inside bus: the stream has kept them. | Heal it, and see the worker catch up.
+---
+## What it does
+
+A message goes to a *subject*, for example `orders.created`. NATS passes it to all who listen to this subject. It starts in a moment and needs few settings. In Covise it always runs with *JetStream*, which stores the messages so that a receiver that was away can catch up.
+
+::table
+It takes in | It gives back
+A message on a subject | “I have it”, once it is stored
+A consumer with a name | The next message that this name has not confirmed
+No confirmation in time | The same message once more
+::
+
+## What it expects
+
+A publisher and a consumer with the same subject, like any broker. [Services](block:fastapi-service) and [workers](block:worker) can be both.
+
+## One message, how many readers?
+
+This is where NATS stands between the other two. Each **block** that consumes a subject gets every message. The **replicas** of one block share them. So a mail worker and a statistics worker both see each order, and three copies of the mail worker split the orders between them.
+
+## What Covise writes
+
+A stream that keeps messages for 24 hours or up to 256 MB, whichever comes first. A consumer that remembers its place for each block. `publish_jobs(...)` for the sender and `handle_jobs(...)` for the receiver. Messages that fail every time go to `jobs.dlq`.
+
+The delivery cannot be set to outbox here. If a message may not get lost between your database and the broker, use [RabbitMQ](block:rabbitmq) or [Kafka](block:kafka).
+
+## When it goes wrong
+
+- A consumer is away for longer than 24 hours. The oldest messages are gone, and nobody tells you.
+- NATS stops: sending fails, and the visitor gets a 500 although the row is saved.
+- A message arrives twice, as with any broker.
+
+## Leave it out when
+
+You need a history that goes back for weeks and is read by many, which is Kafka's strength. Or priorities and complicated routes, which are RabbitMQ's.
+
+::note idea
+Plain NATS without a stream delivers *at most once*: who is not listening misses it. With JetStream it is *at least once*. The lesson [Twice, or not at all](doc:delivery) puts both side by side.
+::
+
+## Practice
+
+::ask delivery-semantics
+You have a mail worker with 3 replicas and a statistics worker with 1, both on `orders`. One order comes in. How many handlers run?
+- 4, one in each running copy :: The copies of one block share the messages.
++ 2, one for each block :: One of the three mail workers takes it, and the statistics worker takes it too.
+- 1 :: That is how it would be with a single queue in RabbitMQ.
+::
+
+::ask message-queue
+Your worker was down from Friday evening until Monday morning. What is the state of things with the default settings?
++ The messages of the last 24 hours are there, the older ones are lost :: A stream keeps messages for a time and not for a reader. If a weekend has to be bridged, raise the limit before you need it.
+- Everything is there, because the worker had not confirmed the messages yet :: Not confirmed means that they are sent again. It does not make the stream keep them for longer.
+- Nothing is there :: Without JetStream that would be true. Covise turns it on.
+::
+
+=== node n-kafka
+title: Apache Kafka
+goal: A logbook of what happened. Many can read it, each at their own pace, and nothing disappears by being read.
+strand: 9
+min: 8
+teaches: log
+demo: worker>kafka
+send: POST /items
+steps: Send POST /items three times. | Tap events and open Inside. You see three partitions, and how far each reader has come. | Open Break and pause worker. Send more, and look at the lag. | Heal it. The worker goes on from its place.
+---
+## What it does
+
+Events are written to the end of a log and stay there, for seven days by default. Each group of readers has a bookmark. Reading moves the bookmark and changes nothing else. A reader that is added next month can start at the beginning.
+
+::table
+It takes in | It gives back
+An event with a key, for a topic | Its place: partition 1, position 4711
+A group that wants to go on reading | The events after its bookmark
+A group that wants to start over | All that is still there
+::
+
+## What it expects
+
+- Somebody who publishes: a [service](block:fastapi-service) or a [worker](block:worker).
+- Somebody who consumes: a worker, a service, or a [read model](block:read-model).
+- A good **key**. Events with the same key go to the same *partition*, and only inside one partition is the order certain. For orders the key is the number of the order. Then “created” always comes before “cancelled”.
+
+::ask partition-order
+A topic has 3 partitions. You start a fifth copy of the worker, because the lag grows. What does it do?
+- It takes a fifth of the events :: Partitions cannot be split between two readers of the same group.
++ Nothing, it waits :: Three partitions keep three readers busy. The fourth and the fifth have nothing to do until another one fails. You need more partitions.
+- It reads all events a second time :: Only a different *group* does that. Copies of the same block are one group.
+::
+
+## What Covise writes
+
+`send_events(...)` for the sender, `handle_events(...)` for the receiver. The topic, with as many partitions as you set, and a second topic, `events.dlt`, for those that failed every time. A reader moves its bookmark only after the work is done.
+
+## Next to the others
+
+- [RabbitMQ](block:rabbitmq) gives out *work*: one message, one worker, then it is gone.
+- Kafka writes down *facts*: this happened. Whoever is interested reads it, now or later.
+- A [read model](block:read-model) only works with Kafka, because it must be able to read everything again.
+
+## When it goes wrong
+
+- A reader is slower than the writers: its *lag* grows. No one gets an error. If the lag gets older than the seven days, events are gone before they were read.
+- One event always fails. The ones behind it in the same partition have to wait until it has gone to the dead letters.
+- A bad key: all events have the same one, and a single partition gets everything.
+
+## Leave it out when
+
+You only want to hand out tasks. RabbitMQ is simpler to run, and it can do things with a single message that Kafka cannot.
+
+::note idea
+A [log](log) that only grows is one of the most useful things in this field. Databases have one inside, and replicas follow one. The lesson [Don't throw it away](doc:log) and [the paper by the people who built Kafka](doc:p-kafka) go further.
+::
+
+## Practice
+
+::ask log
+Next month a new team wants to analyse all orders. Which broker makes that easy, and why?
+- RabbitMQ, because a new queue can be added at any time and it then gets all the messages :: It gets those that are sent from then on. The old ones were deleted when they were confirmed.
++ Kafka, because the events are still there :: The new group starts at the oldest one. How far back it can go is decided by the retention, seven days here.
+- NATS, because it is the fastest :: Its stream keeps 24 hours in Covise. And speed is not what they are asking for.
+::
+
+::ask partition-order
+“Order paid” is handled before “order created”. What went wrong?
++ The two events had different keys :: They landed in different partitions, and nothing is promised between those. Use the number of the order as the key for both.
+- Kafka changes the order when there is a lot of traffic :: Never inside one partition.
+- Two workers were running, and that must not be, because then the order is always lost :: With the same key, only one of them gets both events.
+::
+
+=== node n-external-api
+title: External API
+goal: A service that belongs to somebody else. You cannot repair it, so you have to plan for its bad days.
+strand: 7
+min: 7
+teaches: timeout
+demo: fastapi-service>external-api
+send: GET /upstream/external
+steps: Send GET /upstream/external and look at the time: most of it is spent waiting for them. | Tap external and set the failures to 50 percent. Restart and send several. | Tap the connection and turn the circuit breaker on. Send until it opens, and see how fast the refusal is.
+---
+## What it does
+
+Payments, e-mail, maps, a language model. Somebody else runs it, and you pay for it or have a quota. In your system it is a box with one door, and nothing you can look into.
+
+::table
+It takes in | It gives back
+A request with your key | An answer, in their time
+Too many requests | 429: come back later
+A request on a bad day | An error, a late answer, or silence
+::
+
+## What it expects
+
+A [service](block:fastapi-service), a [worker](block:worker) or a [saga](block:saga) that calls it. The [gateway](block:nginx) cannot, and a [web app](block:nextjs) should not: Covise lets you draw that and refuses to generate it, because the key belongs on the server and the rules belong in a service.
+
+## Mock and real
+
+While you design, it is a *mock*: a small container that answers after 300 ms. You decide how slow it is, how often it fails, and at what rate it refuses. So you can practise the bad days before the real partner has one. Later you switch the mode to *real*, give the address and the name of the variable that holds your key. The key itself goes into `.env` and never into the design.
+
+Covise does not put faults on a real one. It belongs to somebody else.
+
+## What the connection does for you
+
+- **Timeout**, 5 seconds by default. For a visitor that is long. One second is often better.
+- **Retries**, two. They only happen for requests that are safe to repeat.
+- **Circuit breaker**, off by default. After 5 failures in a row it stops calling for 10 seconds and answers at once. The partner gets a rest, and your visitors do not wait for nothing.
+
+Your service turns their errors into its own: too slow becomes 504, broken becomes 502, too many becomes 503 with a hint when to come back.
+
+## When it goes wrong
+
+- It is slow and you have no short timeout: your requests pile up behind it, and soon your *own* pages are down.
+- You repeat a payment because the answer did not come. Now there are two. Send a key that they can recognise.
+- Your quota is used up by a loop in your own code.
+
+## Leave it out of the request when
+
+The visitor does not need the answer now. Send a message, and let a [worker](block:worker) call them. If they are down for an hour, the messages wait, and nobody sees an error.
+
+::note idea
+A slow partner is worse than a dead one. A dead one refuses at once, a slow one keeps your threads and connections. The lessons [Silence has three meanings](doc:silence) and [Let it go](doc:breakers) belong to this page.
+::
+
+## Practice
+
+::ask timeout
+A partner normally answers in 200 ms. Today it takes 30 seconds. Your timeout is 60 seconds and 20 requests a second arrive. How many are waiting after half a minute?
+- About 20 :: 20 arrive in *each* second, and none of them is finished before 30 seconds are over.
++ About 600 :: 20 a second × 30 seconds. Each one holds memory and perhaps a database connection. With a timeout of 1 second it would be 20.
+- None, since the requests are given up as soon as the partner is slower than usual :: Nobody gives up before the timeout, and that is a minute away.
+::
+
+::ask circuit-breaker
+The breaker is open. What does a visitor get?
++ An error at once, or something else you have prepared :: It may be an old price, or “payment is not possible right now”. That is better than ten seconds of nothing followed by the same error.
+- A slower answer, because the request now has to wait until the breaker has closed again :: The breaker never lets anyone wait. That is its purpose.
+- The answer of another partner :: Only if you have one and write that code.
+::

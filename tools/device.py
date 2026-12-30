@@ -65,9 +65,25 @@ def launch(): sh(f"am start -W -n {APP}/.MainActivity"); time.sleep(3)
 
 W, H = map(int, re.findall(r"(\d+)x(\d+)", sh("wm size"))[-1])
 adb("logcat", "-b", "crash", "-c"); sh(f"pm clear {APP}"); launch()
-find("Start from the beginning", wait=60); picture("welcome")
-tap("Start from the beginning")
-if find("If you have", wait=4, need=False): tap("Start")
+find("Build your first system", wait=60); picture("welcome")
+tap("Build your first system"); find("Draw it"); picture("project"); sh("input keyevent 4"); time.sleep(1)
+find("The Covise handbook"); picture("handbook")
+
+# Covise's own canvas, in the browser that Android brings along.
+version = re.search(r"Current WebView package.*?, (\d+)", sh("dumpsys webviewupdate")); print("WebView", version and version[1])
+if version and int(version[1]) < 111:
+    tap("Canvas"); find("needs a newer browser part"); picture("canvas-too-old"); sh("input keyevent 4"); time.sleep(1)
+else:
+    tap("See what travels"); find("What travels"); tap("Watch it happen"); find("Stop", wait=60); time.sleep(6); picture("canvas-runs")
+    sh("input keyevent 4"); time.sleep(2); picture("canvas-free"); tap("Send"); time.sleep(1.5); picture("canvas-send")
+    sh("input keyevent 4"); time.sleep(1.5); tap("Break"); time.sleep(1.5); picture("canvas-break"); sh("input keyevent 4"); time.sleep(1.5)
+    sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(4); picture("canvas-landscape"); find("Stop")
+    sh("settings put system user_rotation 0"); time.sleep(3); find("Stop"); sh("input keyevent 3"); time.sleep(2); launch(); find("Stop"); picture("canvas-came-back")
+    for _ in range(4):
+        if find("What travels", wait=1, need=False): break
+        sh("input keyevent 4"); time.sleep(1.5)
+    find("What travels"); sh("input keyevent 4"); time.sleep(1)
+crash(); tap("Today"); tap("Start")
 find("Everything waits for memory"); picture("lesson")
 def answer(option, then):
     """What a reader does: follow the bar at the bottom, see the options, choose, commit, read why."""
@@ -88,14 +104,14 @@ def answer(option, then):
 answer("Two to three years", "80 million nanoseconds"); answer("1380", "1,380 ms"); answer("Down the columns", "Each step lands")
 picture("answered")
 
-sh(f"am force-stop {APP}"); launch(); find("Continue"); picture("progress-kept")
-for tab, there in ("Cable", "lessons lit"), ("Papers", "38 papers"), ("Defend", "Interviews"), ("Lab", "Open the bench"):
-    tap(tab); find(there); picture(tab.lower())
+sh(f"am force-stop {APP}"); launch(); tap("Today"); find("Continue"); picture("progress-kept")
+tap("Theory"); find("lessons lit"); picture("theory"); tap("Papers"); find("38 papers"); picture("papers"); sh("input keyevent 4"); time.sleep(1)
+tap("Lab"); find("Open the canvas"); picture("lab"); tap("Interviews"); find("How they built it"); picture("defend"); sh("input keyevent 4"); time.sleep(1)
 tap("Python pad"); find("Run"); tap("Run"); find("63% of requests"); picture("python")
 sh("input keyevent 4"); time.sleep(1)
-tap("Open the bench"); find("Requests per second"); tap("Run"); time.sleep(8); picture("bench")
+tap("The simple bench"); find("Requests per second"); tap("Run"); time.sleep(8); picture("bench")
 sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(3); picture("bench-landscape")
-sh("settings put system user_rotation 0"); time.sleep(2); sh("input keyevent 4"); time.sleep(1); tap("Papers"); tap("Lamport clocks"); find("In 1978")
+sh("settings put system user_rotation 0"); time.sleep(2); sh("input keyevent 4"); time.sleep(1); tap("Theory"); tap("Papers"); tap("Lamport clocks"); find("In 1978")
 sh(f"input swipe {W // 2} {H * 3 // 4} {W // 2} {H // 4} 300"); time.sleep(2); picture("scrolled"); crash()
 
 # A random swipe from the edge can leave the app, so it is brought back every 250 events.
@@ -108,4 +124,4 @@ for seed in range(16):
     if seed % 5 == 0: picture(f"random-{seed}")
     launch()
 print(f"still in the app after {inside} of 16 rounds of random taps")
-sh(f"am force-stop {APP}"); launch(); find("Papers"); crash(); print("everything held")
+sh(f"am force-stop {APP}"); launch(); find("Handbook"); crash(); print("everything held")

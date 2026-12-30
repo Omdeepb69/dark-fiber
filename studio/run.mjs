@@ -1,0 +1,3 @@
+// Runs a TypeScript file of the studio in Node: node studio/run.mjs try.ts args
+import { common, esbuild } from "./build.mjs"; import { mkdtempSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path"; import { pathToFileURL } from "node:url";
+const out = join(mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "studio-")), "x.mjs"); await esbuild.build({ ...common, entryPoints: [process.argv[2]], outfile: out, platform: "node", format: "esm", banner: { js: 'import{createRequire}from"node:module";const require=createRequire(import.meta.url);' } }); process.argv.splice(1, 1); await import(pathToFileURL(out));

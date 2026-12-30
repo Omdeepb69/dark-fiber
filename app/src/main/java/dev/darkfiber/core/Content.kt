@@ -12,6 +12,10 @@ data class Table(val rows: List<List<String>>) : Block
 data class SimRef(val name: String, val args: Map<String, String>) : Block
 data class TaskRef(val task: String) : Block
 data class MissionRef(val mission: String) : Block
+/** Opens the canvas: with an empty design to draw on, or with one that is given. */
+data class CanvasRef(val id: String, val name: String, val title: String, val run: Boolean, val send: String?, val steps: List<String>, val design: String?) : Block
+/** Looks at a design the learner drew, here or on the computer, and says what is still missing. */
+data class Drawn(val id: String, val design: String, val rules: List<Pair<String, String>>) : Block
 
 data class Msg(val from: Int, val to: Int, val text: String, val note: String, val lost: Boolean)
 /** Messages between actors over time, played one at a time. */
@@ -131,6 +135,8 @@ object Parser {
             val prompt = join(inner.takeWhile { !it.startsWith("- ") && !it.startsWith("+ ") })
             if (word == "investigate") Investigate(id, prompt, probes) else Clarify(id, prompt, rest.toIntOrNull() ?: 4, probes)
         }
+        "canvas" -> { val a = args(rest); val cut = inner.indexOfFirst { it.trim() == "yaml" }.let { if (it < 0) inner.size else it }; CanvasRef(a["id"] ?: throw ParseError("canvas needs an id"), a["name"] ?: a.getValue("id"), a["title"] ?: "Open the canvas", a["run"] == "1", a["send"], inner.take(cut).filter { it.startsWith("- ") }.map { it.drop(2).trim() }, if (cut < inner.size) inner.drop(cut + 1).joinToString("\n") + "\n" else null) }
+        "check" -> Drawn(id, rest, inner.filter { it.isNotBlank() }.map { l -> l.substringBefore("::").trim() to l.substringAfter("::").trim() })
         "note" -> Note(rest, inner.joinToString("\n").split(Regex("\n\\s*\n")).map { it.replace('\n', ' ').trim() }.filter { it.isNotEmpty() })
         "code" -> Code(rest.ifEmpty { "text" }, inner.joinToString("\n").trimEnd())
         "run" -> Code("run", inner.joinToString("\n").trimEnd())
@@ -177,7 +183,7 @@ object Parser {
 /** All content, read once. [read] returns a file's text, or null. */
 /** Everything in a block that a person reads as prose. */
 fun Block.texts(): List<String> = when (this) { is Para -> listOf(text); is Head -> listOf(text); is Bullets -> items; is Note -> text; is Table -> rows.flatten(); is Seq -> steps.flatMap { listOf(it.text, it.note) } + caption; is Arch -> frames.map { it.caption }
-        is Ask -> listOf(q) + options.flatMap { listOf(it.text, it.why) }; is Num -> listOf(q, why); is Write -> points + prompt; is Investigate -> probes.flatMap { listOf(it.name, it.finding) } + prompt; is Clarify -> probes.flatMap { listOf(it.name, it.finding) } + prompt; else -> emptyList() }
+        is Ask -> listOf(q) + options.flatMap { listOf(it.text, it.why) }; is Num -> listOf(q, why); is Write -> points + prompt; is Investigate -> probes.flatMap { listOf(it.name, it.finding) } + prompt; is Clarify -> probes.flatMap { listOf(it.name, it.finding) } + prompt; is CanvasRef -> steps + title; is Drawn -> rules.map { it.second }; else -> emptyList() }
 
 class Library(private val read: (String) -> String?) {
     private fun need(f: String) = read(f) ?: throw ParseError("missing content file $f")
@@ -189,6 +195,11 @@ class Library(private val read: (String) -> String?) {
     val cases = all.filter { it.kind == "case" }
     val incidents = all.filter { it.kind == "incident" }
     val interviews = all.filter { it.kind == "interview" }
+    /** Pages of the handbook: one for each block, and one for each thing Covise does. */
+    val nodes = all.filter { it.kind == "node" }
+    val guides = all.filter { it.kind == "guide" }
+    val projects = all.filter { it.kind == "project" }
+    val links = need("links.tsv")
     val missions = Mission.parse(need("missions.txt"))
     val tasks = Parser.tasks("tasks", need("tasks.txt"))
     val estimates = Parser.estimates(need("estimates.txt"))

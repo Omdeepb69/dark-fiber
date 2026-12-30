@@ -1,0 +1,451 @@
+=== node n-postgres
+title: PostgreSQL
+goal: The place for what must not be lost. Tables, transactions, and one truth that everybody can ask.
+strand: 4
+min: 8
+teaches: acid
+demo: fastapi-service>postgres
+send: POST /items
+steps: Send POST /items and follow it into db. | Tap db and open Inside. There are the rows, and the connections that are open. | Tap the connection from api to db and set the pool to 1. Run again and choose 80 requests a second in Traffic. | Watch the waiting time grow while db itself has little to do.
+---
+## What it does
+
+It keeps rows in tables, and it promises four things about them. A group of changes happens completely or not at all. The rules you set always hold. Two people who change something at the same time do not get in each other's way. And what it has confirmed is still there after the power fails.
+
+::table
+It takes in | It gives back
+SQL from a service, over a pooled connection | Rows, or how many were changed
+`BEGIN` … `COMMIT` | All of it, or nothing
+A row that breaks a rule | An error, and the table stays as it was
+More than 100 connections | “too many clients already”
+::
+
+## What it expects
+
+Somebody who speaks SQL: a [service](block:fastapi-service), a [worker](block:worker), a [saga](block:saga), a [read model](block:read-model) or a [WebSocket service](block:websocket-service). It never calls anyone, so no connection starts here.
+
+Each caller gets a *schema* of its own, named after it. Two services can share one database and still not trip over each other's tables. The review tells you anyway, with `shared-database`, because a slow query of one slows down the other.
+
+## What Covise writes
+
+The container with a health check and a volume, so that data survives a restart. For each service that uses it: a pool in `gen/db.py`, tables in `app/models.py`, and *migrations*, which are small files that change the tables step by step. They run once, in a container of their own, before the service starts.
+
+## Next to the others
+
+- [PgBouncer](block:pgbouncer) stands in front when there are too many connections.
+- [A replica](block:postgres-replica) takes over reading when the database is busy.
+- [Redis](block:redis) keeps answers that are asked for again and again.
+- [Kafka](block:kafka) or [RabbitMQ](block:rabbitmq) with **Delivery: outbox**: the message is written to a table together with your data. Either both are there or neither is.
+
+## When it goes wrong
+
+- It stops: everything that needs it fails, on every replica of every service. It is the hardest part to have twice.
+- Too many connections: replicas × processes × pool. Four copies of a service with a full pool are 40 of the 100.
+- A table grows and a query gets slow: usually an [index](index) is missing.
+- A long transaction holds its locks: others wait for a row that nobody works on.
+
+## Leave it out when
+
+Rarely. It is the right first choice for almost everything. Put files into [object storage](block:object-storage), and think of [Cassandra](block:cassandra) only when one machine cannot take the writes any more.
+
+::note idea
+[ACID](acid) and the [write-ahead log](wal) are the ideas. Each change goes into a log first, and only then does the database say yes. The lesson [Two people, one row](doc:transactions) shows what goes wrong without it.
+::
+
+## Practice
+
+::ask dual-write
+Your service saves an order and then sends a message to RabbitMQ. RabbitMQ is down for a minute. What do you find afterwards?
+- Neither orders nor messages, because the error undid the order :: The order was committed before the message was sent. An error after that cannot reach it.
++ Orders for which no message was ever sent :: The customer saw an error, the order is there, and the warehouse knows nothing. With delivery by outbox the message waits in PostgreSQL and goes out later.
+- Everything, because RabbitMQ keeps what it could not take :: It was down. It never saw them.
+::
+
+::ask connection-pool
+The CPU of the database is at 10%, and requests wait half a second. What do you look at first?
++ The pool: is every connection in use? :: The database has time. The requests are waiting in front of it, in the service, for a free connection.
+- The disk, since a database spends most of its time on reading and writing files :: Slow disks would show as slow queries. Here the waiting happens before the query.
+- The network :: Between two containers it takes a fraction of a millisecond.
+::
+
+=== node n-mysql
+title: MySQL
+goal: The other great relational database. Fast by primary key, and with a few differences that matter in Covise.
+strand: 4
+min: 5
+teaches: btree
+demo: fastapi-service>mysql
+send: POST /items
+steps: Send POST /items, then GET /items. | Tap db and open Inside. From the outside it behaves like any SQL database. | Open Review: what does Covise say about this design?
+---
+## What it does
+
+The same job as [PostgreSQL](block:postgres): tables, transactions, SQL. Inside, it keeps the rows of a table in the order of their primary key. Finding a row by its key, or a range of keys next to each other, is therefore very fast.
+
+::table
+It takes in | It gives back
+SQL from a service, over a pooled connection | Rows, or how many were changed
+A new row with a rising key | A quick write at the end of the table
+A new row with a random key | A slower write, somewhere in the middle
+::
+
+## What it expects
+
+A [service](block:fastapi-service), a [worker](block:worker) or a [WebSocket service](block:websocket-service). Each of them gets a database of its own inside the server.
+
+## What does not work with it in Covise
+
+These patterns use features that only PostgreSQL has. You can draw them, and Covise tells you that it cannot generate them:
+
+- **Delivery: outbox** for messages, and **idempotency keys** in a service.
+- A [saga](block:saga) or a [read model](block:read-model) that keeps its state here.
+- [PgBouncer](block:pgbouncer) in front of it, or a [PostgreSQL replica](block:postgres-replica) of it.
+
+If your design needs any of them, choose PostgreSQL. That is the main reason to choose between the two here.
+
+## What Covise writes
+
+The container, `init.sql`, which lets each service make a database of its own, and the same `models.py` and migrations as for PostgreSQL. In your code only the address differs.
+
+## When it goes wrong
+
+- Two transactions insert into the same range at once and wait for each other. MySQL ends one of them with a *deadlock* error. That one should simply be tried again.
+- Random keys, such as UUIDs, make each insert land in a different place. Prefer keys that rise.
+- Everything said about connections for PostgreSQL holds here too. The limit is 151.
+
+## Leave it out when
+
+You start from nothing and have no reason for it. A team that knows it well is a good reason.
+
+::note idea
+Rows in key order are a *clustered index*, and the [B-tree](btree) keeps them that way. The lesson [One row in a billion](doc:btree) opens one up.
+::
+
+## Practice
+
+::ask outbox
+You need messages that cannot get lost when the broker is down, and your team has chosen MySQL. What do you do in Covise?
+- Set the delivery to outbox :: The review refuses: the outbox needs PostgreSQL.
++ Use PostgreSQL for this service :: The outbox is a table that is written with your data and read without two senders taking the same row. Covise builds that on PostgreSQL.
+- Send the message first and save the data after it, so that nothing can be forgotten :: Then you announce things that may never be saved.
+::
+
+::ask btree
+Which key makes inserting into a very large MySQL table fast?
+- A random UUID, because it spreads the rows evenly over the table :: Even is the problem. Each insert touches another page, and most of them are not in memory.
++ A number that goes up :: Each new row goes to the end, which is always in memory.
+- The name of the customer :: It is neither unique nor rising.
+::
+
+=== node n-postgres-replica
+title: PostgreSQL read replica
+goal: A copy that follows the primary and answers questions, so that the primary has time to write.
+strand: 8
+min: 6
+teaches: replication-lag
+demo: fastapi-service>postgres-replica
+send: GET /reports/replica
+steps: Send POST /items, and at once GET /reports/replica. Is the new item in the list? | Tap replica and set the delay to 5 seconds. Run again and repeat it. | Open Inside for db and for replica, and compare their rows.
+---
+## What it does
+
+The primary writes each change to a log before anything else. It sends this log to the replica, and the replica does the same changes in the same order. It has the same data, a little later. You can ask it anything, and you cannot write to it.
+
+::table
+It takes in | It gives back
+The log of its primary, all the time | Nothing: it only follows
+`SELECT` from your services | Rows as they were a moment ago
+`INSERT`, `UPDATE`, `DELETE` | An error: it is read-only
+::
+
+## What it expects
+
+One connection **from the replica to its primary**. The arrow may look odd at first. It points from the one who calls to the one who is called, and here the replica calls. Without it the review says `replica-without-primary`.
+
+Then the services that read from it. They also need a connection to the primary if they write.
+
+## What Covise writes
+
+A second PostgreSQL that copies the first one when it starts and then follows it, and a second session in your service: `DbSession` for the primary and `ReplicaSession` for the copy. **You** choose in each route which one to use. Covise does not guess, because only you know which answers may be old.
+
+**Replay delay** holds the changes back on purpose. That makes the lag big enough to see, and it is the best way to find the places in your code that cannot stand it.
+
+## Next to the others
+
+- Its primary can only be [PostgreSQL](block:postgres). MySQL, a pooler or another replica can be drawn, and Generate refuses them.
+- [PgBouncer](block:pgbouncer) can stand in front of it, like in front of any other.
+
+## When it goes wrong
+
+- It is behind: a user saves something, reads it back and does not see it.
+- It stops: everything that reads from it fails, although the primary is well. Nothing sends those reads to the primary by itself.
+- The primary stops: the replica still answers, with older and older data. In Covise it does not become the new primary. In production something has to decide that, and it is a hard decision.
+- Someone deletes a table by mistake: a few milliseconds later it is gone here too. A replica is not a backup.
+
+## Leave it out when
+
+The primary has time to spare, or most of your load is writing. Each replica has to repeat every write, so it does not help there at all.
+
+::note idea
+This is [replication](replication) without waiting. The primary confirms a write before the copy has it. The lesson [The understudy](doc:replicas) shows both choices and what each one costs.
+::
+
+## Practice
+
+::ask replication-lag
+Which of these reads should go to the primary?
++ The balance, just before money is taken from it :: A decision that rests on old data is a wrong decision. Better still, check it in the same transaction that takes the money.
+- The report on last month's sales :: Last month does not change any more. This is the best kind of work for a replica.
+- The public list of products, which thousands of people look at every minute of the day :: Nobody notices if a new product appears a second later, and there is a lot of load to take off the primary.
+::
+
+::ask replication
+Your primary is at its limit because of writes. What do two more replicas change?
+- They take a third of the writes each :: Only the primary takes writes. The replicas get all of them, second hand.
++ Nothing about the writes :: Each replica repeats every write. For more writes you need a bigger machine, less work per write, or [sharding](sharding).
+- Writes become safer and also twice as fast, because three machines are working on them now :: You would have more copies. Nothing would be faster.
+::
+
+=== node n-pgbouncer
+title: PgBouncer
+goal: It lets many callers share a few database connections.
+strand: 5
+min: 5
+teaches: connection-pool
+demo: fastapi-service>pgbouncer
+send: POST /items
+steps: Send POST /items and follow it. The service thinks it is talking to PostgreSQL. | Tap pooler and open Inside. Count the clients, and count the real connections. | Choose 80 requests a second in Traffic and look again.
+---
+## What it does
+
+Each connection to PostgreSQL is a process on the server with several megabytes of memory. A few hundred are a lot. But your services want one for each request, and they hold it while they think. PgBouncer takes in up to a thousand of them, and gives each one a real connection only for as long as a transaction runs.
+
+::table
+It takes in | It gives back
+Connections from services, up to 1000 | A connection that looks like PostgreSQL
+`BEGIN` | One of its 20 real connections, or a place in the line
+`COMMIT` | The connection goes back, and the next in line gets it
+::
+
+## What it expects
+
+The callers on one side, and exactly one [PostgreSQL](block:postgres) or a [replica](block:postgres-replica) on the other. Draw it like this: the service to PgBouncer, and PgBouncer to the database. In front of [MySQL](block:mysql) it does not work, and Covise refuses.
+
+## What Covise writes
+
+`infra/pooler/pgbouncer.ini`, with the size of the pool and the most clients it takes in. The services get the address of the pooler instead of the address of the database. In your code nothing changes. *Prepared statements*, which belong to one connection, still work, because PgBouncer keeps track of them for each client.
+
+## When it goes wrong
+
+- All 20 are in use: callers wait in line. You do not see an error, you see slow requests. The database looks idle at the same time, and that confuses people.
+- Your code sets something for its session, such as a time zone or a lock. The connection goes back with it, and the next caller gets it. Use `SET LOCAL`, which ends with the transaction.
+- It stops: nobody reaches the database any more, although it runs.
+
+## Leave it out when
+
+The numbers are small. Multiply replicas, processes and pool size first. If the result is well under 100, it is one more part that can fail, and it brings nothing.
+
+::note idea
+A few connections that are always busy do more than many that get in each other's way. The lesson [A pool is a queue in disguise](doc:pools) lets you find the best number yourself.
+::
+
+## Practice
+
+::ask connection-pool
+The database has 8 cores. Queries wait in line at the pooler, so somebody wants to raise its pool from 20 to 200. What do you expect?
+- Ten times as many queries per second :: 8 cores can work on about 8 queries at a time, however many are open.
++ No more work done, and each query slower :: The line moves from the pooler into the database, where the waiting queries also cost memory and fight for locks.
+- Nothing, as PostgreSQL never allows more than 100 connections to be open at any one time :: The limit can be raised. That is not what makes it a bad idea.
+::
+
+::ask locking
+Your job takes a lock for its whole session, works for a while, and releases it. Behind PgBouncer two jobs suddenly run at the same time. Why?
+- PgBouncer does not know locks :: It passes them on like any other statement.
++ The lock belongs to the connection, and the connection went to someone else :: Between two transactions the job no longer has the same connection. Take a lock that belongs to the transaction.
+- The lock was too short, and it ran out while the first of the two jobs was still working :: Locks of this kind do not run out. They wait for their connection to end.
+::
+
+=== node n-mongodb
+title: MongoDB
+goal: It keeps whole documents. What belongs together is read and written in one piece.
+strand: 4
+min: 6
+teaches: data-modeling
+demo: fastapi-service>mongodb
+send: PUT /docs/profiles/{user}
+steps: Send PUT /docs/profiles/ada with any fields you like. | Tap docs and open Inside to see the document as it was stored. | Send it again with one more field. No table had to change.
+---
+## What it does
+
+A user profile has a name, three addresses, a list of settings. In SQL that is three tables and a [join](join). Here it is one document, stored and fetched as a whole.
+
+::table
+It takes in | It gives back
+A document, from a service that speaks its protocol | An id
+A question about any field | The documents that match
+Two documents with different fields | Both, without complaint
+::
+
+## What it expects
+
+A [service](block:fastapi-service), a [worker](block:worker) or a [WebSocket service](block:websocket-service). Each gets its own database. The gateway or the web app cannot connect to it.
+
+It expects something from you too. No table checks your documents, so your code has to. A field with a typing mistake is stored just as gladly.
+
+## What Covise writes
+
+The container with a user and a password, and a client called `DocsDb` for your routes. Covise does **not** write an example route that uses it. The one you see on the canvas in this app is taken from Covise's own tests, and it is marked as an example.
+
+## When it goes wrong
+
+- A document grows without end, for example a post that contains all of its comments. Each reader fetches all of them. At 16 MB it cannot be saved any more.
+- You ask for a field that has no index: it reads the whole collection.
+- You need the same data from the other side: not “the orders of this user” but “the users of this product”. Then you rebuild joins in your own code.
+
+## Leave it out when
+
+Your data has many relations and people ask about it from all sides. That is what a relational database is for. And PostgreSQL can store JSON in a column, which is often enough.
+
+::note idea
+You choose how to lay out the data by asking which parts are read together. The lesson [Which database?](doc:modeling) practises this with both kinds of database.
+::
+
+## Practice
+
+::ask data-modeling
+A blog has posts, and a post can have a great many comments. Where do the comments go?
+- Into the post, because they are always shown together with it :: Popular posts would grow without end, and each new comment would rewrite the whole thing.
++ Into their own collection, with the id of the post :: They have no limit, so they should not live inside something else. The first few can be copied into the post as well.
+- Into one document that holds all comments of all posts :: That is the same problem, much bigger.
+::
+
+::ask
+A colleague says: “With MongoDB we have no schema any more.” What is a good answer?
++ The schema has moved into the code :: Each reader still expects certain fields. Now nobody checks it for you, and old documents keep their old form.
+- True, and that is why it is faster than a relational database in every case :: Speed has other reasons, and it is not faster in every case.
+- True, so nothing can break :: A missing field breaks the reader, and it does so later and in a stranger place.
+::
+
+=== node n-cassandra
+title: Cassandra
+goal: It takes in enormous numbers of writes, if you know your questions in advance.
+strand: 11
+min: 7
+teaches: shard-key
+demo: fastapi-service>cassandra
+send: POST /events/history/{user}
+steps: Send POST /events/history/ada a few times, then for another name. | Tap events and open Inside. Each person has a partition of their own, newest first. | Send GET /events/history/ada. One partition is read, however many there are.
+---
+## What it does
+
+It writes by adding to the end of a log and to a table in memory. It never has to look for the old value first, so writing stays fast however much there is. Each row belongs to a *partition*, and the partition key decides on which machine it is. Inside a partition the rows are sorted.
+
+::table
+It takes in | It gives back
+A row with its partition key | “Written”, as soon as enough copies have it
+“The last 50 events of Ada” | Rows from one partition, already sorted
+“All events of today, whoever it was” | An error, or a very slow answer
+::
+
+## What it expects
+
+A [service](block:fastapi-service), a [worker](block:worker) or a [WebSocket service](block:websocket-service). Each gets its own *keyspace*.
+
+Before you make a table, write down the question. The question decides the key. “The messages of one chat, newest first” becomes: the partition is the chat, sorted by time. For another question you make another table, and write everything twice.
+
+## What Covise writes
+
+A container with one node, and a client called `EventsCql`. On each connection you choose the *consistency*: how many copies have to answer. There is no starter route. The example on the canvas in this app comes from Covise's tests.
+
+With one node there is one copy, so `ONE` and `QUORUM` do the same here. In production you would have three copies of each row.
+
+## When it goes wrong
+
+- One partition gets most of the writes, for example “today”. All of them go to the same machine while the others sleep. That is a [hot partition](hot-partition).
+- A partition never stops growing. Put the month into the key as well, and each month starts a new one.
+- You delete a lot. Deleting writes a mark, and reading has to step over all the marks.
+
+## Leave it out when
+
+One PostgreSQL can hold your data. It can hold far more than people think. Cassandra pays off when you have many machines, a flood of writes, and few kinds of question.
+
+::note idea
+The log and the sorted files behind it are an [LSM tree](lsm). The key that spreads the data is a [shard key](shard-key). [Choosing the key](doc:sharding) is the lesson that belongs to this page, and [the Dynamo paper](doc:p-dynamo) is where much of it comes from.
+::
+
+## Practice
+
+::ask shard-key
+A thousand sensors send a value every second. You always ask for one sensor and one day. What is the partition key?
+- The day :: All thousand sensors write into the same partition, all day long.
+- The sensor :: Good for writing. But the partition grows for as long as the sensor lives.
++ The sensor and the day together :: The writes spread over a thousand partitions, each one ends after a day, and your question reads exactly one of them.
+::
+
+::ask quorum
+With 3 copies you write to 2 and read from 2. Why do you always see the newest value?
++ Of three copies, two groups of two share at least one :: 2 + 2 is more than 3. At least one of the copies you ask has the new value, and its time shows that it is newer.
+- Because the third copy is updated before the answer :: It is updated later, in the background. You do not wait for it.
+- Because the two copies that were written to are always the ones that are asked first when reading :: Any two may answer. It works because of the numbers.
+::
+
+=== node n-object-storage
+title: S3 object storage
+goal: The place for files. Any size, any number, found by name.
+strand: 4
+min: 5
+teaches: data-modeling
+demo: fastapi-service>object-storage
+send: PUT /files/{key}
+steps: Send PUT /files/note.txt with a short text. | Tap files and open Inside: a bucket, a key, a size. | Send GET /files/note.txt to get it back.
+---
+## What it does
+
+A photo, a PDF, a backup. You hand over bytes and a name, called the *key*, and get the bytes back when you ask for that name. There are no folders. `photos/ada/1.jpg` is one long name with slashes in it.
+
+::table
+It takes in | It gives back
+Bytes and a key | “Stored”
+A key | The bytes, or 404
+A new version under the same key | The new bytes: the old ones are replaced as a whole
+::
+
+## What it expects
+
+A [service](block:fastapi-service) or a [worker](block:worker). They speak the S3 protocol, the same one that Amazon uses. In the generated stack a small server called SeaweedFS answers. For production you change the address, and the code stays as it is.
+
+Keep the *key* of each file in your [database](block:postgres), together with who owns it. The storage is bad at answering “which files belong to Ada?”.
+
+## What Covise writes
+
+The container, a bucket named after the connection's setting (`uploads`), a client, and two routes in the service: one to store a file and one to fetch it.
+
+## When it goes wrong
+
+- Big files go through your service: each upload keeps one of its workers busy for as long as the visitor's connection is slow. Give the browser a signed address instead, and let it send the file straight to the storage.
+- The file is saved and the row in the database is not, or the other way round. Save the file first and the row second. A file without a row is only rubbish. A row without a file is a broken page.
+- The storage stops: files are gone for the moment, and everything else goes on, if your code lets it.
+
+## Leave it out when
+
+You have small values that change often. Each change stores the whole thing again. Use a [database](block:postgres) or [Redis](block:redis).
+
+::note idea
+Large, unchanging pieces belong in a different kind of storage than small rows that change. [How Facebook stored its photos](doc:p-haystack) is the paper on what goes wrong with ordinary files.
+::
+
+## Practice
+
+::ask dual-write
+You save a file to the storage and then a row about it to the database. The database refuses. What is left?
++ A file that nobody knows about :: It costs a little space and hurts no one. A job can look for such files at night and delete them.
+- Nothing, because the file is removed again when the database says no :: Nobody removes it, unless you write that. The two do not know each other.
+- A row without a file :: That would come from the other order, and it is the worse one.
+::
+
+::ask
+Why not simply keep the photos in PostgreSQL?
+- It cannot store bytes :: It can. There is a type for it.
++ It would make the database big, and slow to back up and to move :: The most expensive storage you have would be full of bytes that nobody ever searches.
+- It would lose them more easily than an object storage, since it keeps only a single copy :: It is very careful with data. Safety is not the reason.
+::
