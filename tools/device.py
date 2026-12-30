@@ -74,11 +74,14 @@ version = re.search(r"Current WebView package.*?, (\d+)", sh("dumpsys webviewupd
 if version and int(version[1]) < 111:
     tap("Canvas"); find("needs a newer browser part"); picture("canvas-too-old"); sh("input keyevent 4"); time.sleep(1)
 else:
-    tap("See what travels"); find("What travels"); tap("Watch it happen"); find("Stop", wait=60); time.sleep(6); picture("canvas-runs")
-    sh("input keyevent 4"); time.sleep(2); picture("canvas-free"); tap("Send"); time.sleep(1.5); picture("canvas-send")
-    sh("input keyevent 4"); time.sleep(1.5); tap("Break"); time.sleep(1.5); picture("canvas-break"); sh("input keyevent 4"); time.sleep(1.5)
-    sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(4); picture("canvas-landscape"); find("Stop")
-    sh("settings put system user_rotation 0"); time.sleep(3); find("Stop"); sh("input keyevent 3"); time.sleep(2); launch(); find("Stop"); picture("canvas-came-back")
+    # Android cannot read a screen that never stands still, so the running system is stopped before each look.
+    def touch(b, wait=1.5): sh(f"input tap {(b[0] + b[2]) // 2} {(b[1] + b[3]) // 2}"); time.sleep(wait)
+    def back(): sh("input keyevent 4"); time.sleep(1.5)
+    tap("See what travels"); find("What travels"); tap("Watch it happen"); time.sleep(12); picture("canvas-opened")
+    top = find("Design review", wait=60); run = (int(W * .85), top[1], W, top[3]); touch(run); find("Run"); back(); find("gateway"); find("events"); picture("canvas-stopped")
+    send, broken = find("Send"), find("Break"); touch(run, 5); picture("canvas-runs"); touch(send); picture("canvas-send"); back(); touch(broken); picture("canvas-break"); back(); touch(run)
+    sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(4); picture("canvas-landscape"); find("gateway"); find("events")
+    sh("settings put system user_rotation 0"); time.sleep(3); find("gateway"); sh("input keyevent 3"); time.sleep(2); launch(); find("gateway"); picture("canvas-came-back"); crash()
     for _ in range(4):
         if find("What travels", wait=1, need=False): break
         sh("input keyevent 4"); time.sleep(1.5)

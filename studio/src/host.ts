@@ -29,7 +29,7 @@ function places(sys: NormalizedSystem, model: { layout: Record<string, Position>
 function squeeze(): void { const p = parseSystem(text); const s = p.ok ? systemOf(text) : undefined; if (!p.ok || !s) return; const at = Object.values(places(s, p.model)); let k = 1; for (const a of at) for (const b of at) { const dy = Math.abs(a.y - b.y); if (dy > 20 && Math.abs(a.x - b.x) * KY < 96) k = Math.max(k, 212 / dy); } KX = Math.min(2.4, k); }
 function shown(): string { const p = parseSystem(text); const s = p.ok ? systemOf(text) : undefined; if (!p.ok || !s?.nodes.length) return text; const at = places(s, p.model); return applyOps(text, [{ op: "moveNodes", positions: ui().down ? Object.fromEntries(Object.entries(at).map(([k, v]) => [k, turn(v)])) : at }]); }
 export function show(): void { send({ type: "document", text: shown(), version: ++version }); }
-export function setDown(down: boolean): void { if (ui().down === down) return; set({ down }); (globalThis as any).__down = down; squeeze(); show(); }
+export function setDown(down: boolean): void { (globalThis as any).__down = down; if (ui().down === down) return; set({ down }); squeeze(); show(); }
 
 const list = (): { id: string; name: string }[] => { try { return JSON.parse(shell.get("designs") || "[]"); } catch { return []; } };
 function save(): void { const d = ui().design; shell.put(`design:${d.id}`, text); if (!d.id.includes(":") && !ui().designs.some((x) => x.id === d.id)) { const designs = [...ui().designs, d]; shell.put("designs", JSON.stringify(designs)); set({ designs }); } }
@@ -59,7 +59,7 @@ function openCode(target: { kind: "node"; id: string } | { kind: "edge"; index: 
 window.__coviseBridge = {
   post(m: WebviewMessage) {
     switch (m.type) {
-      case "ready": later({ type: "document", text: shown(), version }); later({ type: "runState", state: "stopped" }); break;
+      case "ready": setTimeout(show, 0); /* what is open by then, not what is open now */ later({ type: "runState", state: "stopped" }); break;
       case "ops": try { const ops: Op[] = []; const p = parseSystem(text); const s = systemOf(text); const many = m.ops.filter((o) => o.op === "addNode").length > 1; if (p.ok && s?.nodes.some((n) => !p.model.layout[n.id])) ops.push({ op: "moveNodes", positions: places(s, p.model) });
           for (const o of m.ops) ops.push(!ui().down || many ? o : o.op === "addNode" ? { ...o, position: back(o.position) } : o.op === "moveNodes" ? { ...o, positions: Object.fromEntries(Object.entries(o.positions).map(([k, v]) => [k, back(v)])) } : o); change(applyOps(text, ops)); if (many) { squeeze(); show(); } if (many) setTimeout(() => window.dispatchEvent(new Event("studio:fit")), 60); } catch (x) { later({ type: "error", message: (x as Error).message }); } break;
       case "generate": set({ sheet: "code", file: undefined }); later({ type: "generated", summary: { at: Date.now(), ok: true, written: files().length, created: 0, removed: 0, conflicts: [] } }); break;
