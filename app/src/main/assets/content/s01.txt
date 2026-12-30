@@ -1,0 +1,316 @@
+=== lesson memory
+title: Everything waits for memory
+strand: 1
+min: 9
+teaches: latency-ladder, cache-line
+goal: Know by heart how far apart fast and slow really are.
+---
+A processor finishes several instructions in one nanosecond. Then it asks main memory for a number and waits about a hundred nanoseconds. In that time it could have done hundreds of additions. Nearly every trick in this field, from CPU caches to content networks, is a way to avoid some wait like this one.
+
+::ask latency-ladder
+Stretch time until one read from the closest CPU cache takes a second. How long does one round trip across an ocean take?
+- About a day, or perhaps two :: That is closer to a random read from an SSD, at a bit over a day.
+- About a month :: Too short by a factor of thirty.
++ Two to three years :: 80 ms is 80 million nanoseconds. Eighty million seconds is about two and a half years.
+::
+
+That is the ladder. The numbers below are orders of magnitude {latency}. Hardware moves them a little every year, and almost never changes their order.
+
+::sim latency
+
+Two rungs matter most when you design services. Inside one data centre, a network round trip costs about as much as a few SSD reads. Across an ocean, it costs more than everything else you will do for that request put together.
+
+::num unit="round trips" tol=0.1 concept=latency-ladder
+A page is built by a server in Virginia that queries a database in Singapore, 230 ms away and back. The code makes 6 queries, one after another. How many milliseconds go to distance alone?
+= 1380
+6 × 230 ms = 1,380 ms. No faster database and no faster language can help. Send the six questions together and it is 230 ms; move the data near the code and it is about 3 ms.
+::
+
+## Neighbours arrive for free
+
+Memory does not hand over one byte. It hands over a **cache line**, 64 bytes on most processors. Ask for one 8-byte number and its seven neighbours come along. If you need them next, they are already here.
+
+::ask cache-line
+A grid of numbers is stored row by row. You add them all up, once walking along the rows and once down the columns. The additions are the same. What differs?
+- Nothing you could measure, since the work is identical :: The arithmetic is identical. The waiting is not.
++ Down the columns, nearly every read waits for memory :: Each step lands on a different line, and by the time you come back for the neighbours the line is gone.
+- Along the rows uses more memory :: Both read the same bytes.
+::
+
+::sim grid
+
+This idea has a name, **locality**, and it comes back at every scale. A database keeps related rows on one page. A web page is served from a city near you. Data used together should live together.
+
+::note principle
+Speed is mostly about distance: how far away the data is, and how many trips you make to fetch it. Count the trips first.
+::
+
+::card latency-ladder
+Roughly how long is a round trip inside one data centre, and across an ocean?
+= About half a millisecond, and about 80 ms or more. A factor of over a hundred.
+::
+::card latency-ladder
+Main memory against the closest CPU cache: how much slower?
+= About a hundred times. 100 ns against 1 ns.
+::
+::card cache-line
+Why is walking a grid against its storage order slow?
+= Each step touches a new 64-byte line, so the neighbours that came along are wasted.
+::
+
+=== lesson threads
+title: Who gets the processor
+strand: 1
+min: 8
+teaches: process-thread, context-switch, cpu-io-bound
+goal: See why adding threads sometimes helps, and sometimes makes it worse.
+---
+Your laptop has perhaps eight cores and a few thousand threads. Most of them are asleep, waiting for a key press, a packet or a timer. The operating system gives each one that is awake a few milliseconds, then takes the core back and gives it to another.
+
+A **process** has its own memory. If it crashes, others go on. **Threads** live inside a process and share its memory, which makes it easy for them to work together and just as easy to ruin each other's work.
+
+Taking a core away is a **context switch**. The switch itself takes a microsecond or so. The larger cost comes after it: the new thread finds the caches full of someone else's data and has to fill them again.
+
+::ask cpu-io-bound
+A service resizes images. Its 8 cores are at 100%. A colleague raises the thread count from 8 to 200. What happens to throughput?
+- It rises, up to about 25 times, as more images are worked on at once :: There is no idle core for the new threads to use.
+- It stays exactly the same, since the cores are the limit :: Close, but the switching and the colder caches are not free.
++ It falls a little, and each image takes far longer :: The same 8 cores now take turns between 200 jobs. Every job is nearly always waiting for its turn.
+::
+
+## Two kinds of slow
+
+Work is **CPU-bound** when it is limited by computing: resizing, compressing, encrypting, parsing. It wants about one thread per core, and more cores.
+
+Work is **I/O-bound** when it is limited by waiting: for a database, a disk, another service. While one request waits, the core is free. It wants many requests waiting at the same time.
+
+::num unit=threads tol=0.15 concept=cpu-io-bound
+A request uses 5 ms of CPU, then waits 95 ms for a database. You have 4 cores. About how many threads keep all four busy?
+= 80
+Each thread keeps a core busy 5 ms out of every 100, which is 5%. So one core needs 20 of them, and four cores need 80. In practice the database would give up long before that, so look there first.
+::
+
+::run
+# threads = cores x (1 + wait / compute)
+for compute, wait in [(50, 0), (20, 20), (5, 95), (1, 199)]:
+    print(f"{compute:>3} ms work, {wait:>3} ms wait: {4 * (1 + wait / compute):>4.0f} threads for 4 cores")
+::
+
+::note heuristic
+Cores × (1 + wait ÷ compute) is a place to start, not an answer. It assumes that whatever you wait for can take the extra load. Often it cannot.
+::
+
+Python deserves a word here. In the standard build, one lock lets only one thread run Python code at a time. Threads still help when they wait. For computing you need more processes. (A build without that lock has existed since Python 3.13, as an option.)
+
+::note covise
+A generated FastAPI service has **Processes** and **Replicas**. Both add cores' worth of Python. Covise's capacity formula counts them that way: replicas × processes ÷ CPU per request.
+::
+
+::card process-thread
+What do threads share that processes do not?
+= Memory. That makes cooperation cheap and corruption easy.
+::
+::card cpu-io-bound
+A service is at 100% CPU. Do more threads help?
+= No. They take turns on the same cores and add switching. It needs less work per request, or more cores.
+::
+::card context-switch
+What is the larger cost of a context switch?
+= The caches: the next thread finds them full of someone else's data.
+::
+
+=== lesson kernel
+title: “Saved” is a rumour
+strand: 1
+min: 9
+teaches: syscall, page-cache, fsync
+goal: Learn when written data is really written.
+---
+A program may not touch the disk. Nor the network, nor another program's memory. It asks the **kernel** to do it, through a **system call**. That border is why one bad program cannot take the machine down, and crossing it costs far more than an ordinary function call. So good programs cross it rarely, with full hands: one write of 64 KB, not 64,000 writes of one byte.
+
+Now the surprise. Your program writes a file, the call returns without an error, and one second later the power fails.
+
+::ask page-cache
+Is the data on the disk?
+- Yes. The call returned success :: Success here only means that the kernel has it.
+- Yes, unless the disk is broken :: The disk may never have heard of it.
++ Probably not :: The kernel copied it into its own memory and answered at once. It writes to the disk later, often many seconds later.
+::
+
+That memory is the **page cache**. It makes writes look instant, and it serves repeated reads without the disk. It is also why a machine “uses all its memory” while nothing is wrong: free memory is put to work as cache and given back on demand.
+
+::seq Program, Kernel, Disk
+# What a write really does
+Program -> Kernel: write("paid €20")
+Kernel -> Program: done | The program continues. The data is only in memory.
+Program -> Kernel: fsync() | “Come back when it is truly on the device.”
+Kernel -> Disk: write and flush
+Disk -> Kernel: on the device
+Kernel -> Program: done | Only now does a power cut do no harm.
+::
+
+**fsync** is the call that waits for the device. It is the most expensive word in a database's vocabulary: from about a tenth of a millisecond on a good server SSD to ten or more on a spinning disk.
+
+::num unit="commits per second" tol=0.1 concept=fsync
+A disk needs 5 ms for each fsync. A database flushes once for each transaction, one at a time. How many transactions can it confirm per second?
+= 200
+1,000 ms ÷ 5 ms = 200. Real databases do better by putting many waiting transactions into a single flush. That is called group commit, and it turns 200 a second into thousands without breaking a promise.
+::
+
+::ask fsync
+A key-value store offers to skip fsync on each write and flush once a second. Which description is honest?
+- It is faster and just as safe :: Up to a second of confirmed writes can vanish.
++ It is faster, and a power cut can lose about the last second :: For a cache or a view counter that is a fine deal. For a payment it is not. What matters is that someone chose it.
+- It risks corrupting everything already stored :: Older data was flushed. Only the newest is at risk.
+::
+
+::note principle
+Ask of any system that says “saved”: saved where? In a process, in the kernel, on a disk, on a second machine, in a second city? Each answer survives a different disaster.
+::
+
+::card syscall
+Why is reading a file one byte at a time so slow, even if the file is in memory already?
+= Each read is a system call: a change into the kernel and back, some hundred nanoseconds for one byte. Read a large piece at once and hand it out yourself.
+::
+
+::card page-cache
+What does a successful write() promise?
+= That the kernel has the data in memory. Not that it is on the disk.
+::
+::card fsync
+What does fsync do, and what does it cost?
+= It waits until the data is on the device. Between a tenth of a millisecond and ten or more.
+::
+::card fsync
+How does a database confirm more transactions than its disk can fsync per second?
+= Group commit: many waiting transactions share one flush.
+::
+
+=== lesson disks
+title: Let the disk read ahead
+strand: 1
+min: 7
+teaches: sequential-io
+goal: Understand why so many storage systems only ever append.
+---
+A spinning disk has an arm. To read something elsewhere, the arm moves and the platter turns until the right spot passes under it. That takes several milliseconds. Once it is there, data streams past at a hundred or more megabytes a second.
+
+::num unit="MB per second" tol=0.2 concept=sequential-io
+Such a disk manages 100 random reads per second. Each read fetches 4 KB. How many MB per second is that?
+= 0.4
+100 × 4 KB = 400 KB, or 0.4 MB. The same disk reading in order gives 150 MB per second: more than three hundred times as much from the same hardware.
+::
+
+An SSD has no arm, so the gap shrinks. It does not close. In-order reads let the kernel fetch the next pages before you ask. In-order writes let the drive fill whole blocks, where small scattered writes force it to copy old data around before it can erase.
+
+::ask sequential-io
+You must store a million events per second, and you will mostly read them back by time. Which design suits the disk?
++ Append each event to the end of a file :: One place on the disk is ever written, and reading a time range is one long sweep. Kafka is built on this.
+- Keep one file per user and add to it :: That is a million small writes in scattered places.
+- Update a counter in place for each event :: It reads, changes and writes a random page every time, and it forgets the events.
+::
+
+This is the seed of half the storage systems you will meet. A **write-ahead log** appends. An **LSM tree** appends and tidies up later. **Kafka** appends and lets the readers keep their place. Each took a problem that looked random and turned it into a sequence.
+
+::note debate
+How much this still matters on fast NVMe drives is argued about. They do hundreds of thousands of random reads per second, and the CPU often becomes the limit first. Systems designed today, such as Discord's choice of ScyllaDB, spend as much care on cores as on the disk {discord}.
+::
+
+::card sequential-io
+Why do so many storage systems append instead of updating in place?
+= Appending turns scattered writes into one sequential stream, which every kind of disk does best.
+::
+
+=== lesson connections
+title: Ten thousand open lines
+strand: 1
+min: 8
+teaches: event-loop
+goal: Hold many idle connections with very little.
+---
+A chat server has ten thousand people connected. At any moment perhaps twenty of them are typing. How should it wait for the other 9,980?
+
+The simple way gives each connection its own thread, which sleeps until something arrives. It reads well and it works up to a point. Each thread reserves stack memory, and the kernel has to keep track of them all.
+
+::num unit=GB tol=0.25 concept=event-loop
+Each thread reserves 1 MB of stack. How many GB do 10,000 of them reserve?
+= 10
+10,000 × 1 MB = 10 GB of address space, for people who are mostly silent. Only touched pages use real memory, so it is less bad than it sounds, but it is still a poor way to wait.
+::
+
+The other way turns the question round. One thread asks the kernel: *of these ten thousand, which have something for me?* The kernel answers with the short list. The thread handles those and asks again. On Linux the call is `epoll`. The pattern is an **event loop**, and nginx, Redis and Node.js are built on it.
+
+::seq Loop, Kernel, Socket 7, Socket 4012
+# One thread, many conversations
+Loop -> Kernel: who is ready? | It sleeps here, using nothing.
+Socket 7 -> Kernel: data
+Socket 4012 -> Kernel: data
+Kernel -> Loop: 7 and 4012
+Loop -> Socket 7: read, answer
+Loop -> Socket 4012: read, answer
+Loop -> Kernel: who is ready?
+::
+
+::ask event-loop
+In an event-loop service, one handler starts hashing a password, which takes 300 ms of CPU. Who notices?
+- Only the user who is logging in :: They wait, but not alone.
++ Every user of that process :: There is one thread. For 300 ms nobody is read, answered or even accepted.
+- Nobody. The loop is asynchronous :: Asynchronous waiting is free. Computing is not waiting.
+::
+
+The rule that follows: **never block the loop.** Hand heavy computing to a thread pool, another process or a queue. The same goes for an innocent library that makes a blocking network call.
+
+::note covise
+Generated FastAPI services are asynchronous, so this rule is yours to keep in `app/`. If one slow route drags all the others with it, look at that service's CPU and at each request's own time in the trace.
+::
+
+::card event-loop
+What is an event loop good at, and what ruins it?
+= Thousands of mostly idle connections on one thread. Any handler that computes for long or blocks stalls them all.
+::
+
+=== lesson amdahl
+title: The part that will not split
+strand: 1
+min: 6
+teaches: amdahl
+goal: Predict when more machines stop helping.
+---
+A report takes an hour on one core. You find that 95% of it can be split up perfectly. You rent a thousand cores.
+
+::ask amdahl
+How long does it take now?
+- About four seconds, a sixty-fourth of it :: That would need all of it to split.
+- About a minute, allowing for some overhead :: The last 5% alone takes three.
++ A little over three minutes :: The 5% that cannot be split takes 3 minutes however many cores you add. The rest takes 3.4 seconds.
+::
+
+That is **Amdahl's law**. If a share *s* of the work is serial, then *n* workers give at most this speed-up:
+
+::math
+speed-up = 1 / (s + (1 − s) / n)     limit = 1 / s
+::
+
+::run
+def speedup(s, n):
+    return 1 / (s + (1 - s) / n)
+for s in (0.05, 0.01, 0.001):
+    print(f"{s:.1%} serial:", ", ".join(f"{n} -> {speedup(s, n):.0f}x" for n in (10, 100, 1000)))
+::
+
+In a web system the serial part rarely looks like a computation. It is the one database all replicas write to, the lock they all take, the single partition they all read. Adding service replicas scales the 95%.
+
+It can get worse than flat. When workers must also talk to each other, every new one adds conversations, and past some number **more machines make the whole slower**. Neil Gunther's universal scalability law adds that term. You will see the effect whenever a cluster spends its time coordinating.
+
+::write
+Your team wants to double the number of API servers because the site is slow at noon. What would you ask before you agree?
+- Whether the API servers are the busy part at all, by CPU and by where requests spend their time
+- What the servers share: a database, a lock, a cache, a connection limit
+- Whether more servers would add load to that shared part, for example more connections to the database
+- What a test shows with one more server, before paying for ten
+::
+
+::card amdahl
+5% of a job cannot run in parallel. What is the best speed-up possible?
+= 20 times, with any number of machines. 1 ÷ 0.05.
+::

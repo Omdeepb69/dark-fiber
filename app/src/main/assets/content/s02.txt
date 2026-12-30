@@ -1,0 +1,395 @@
+=== lesson packets
+title: Distance is the bill you cannot argue with
+strand: 2
+min: 7
+teaches: packet, rtt, bandwidth
+goal: Tell a slow link from a far one.
+---
+Whatever you send, the network cuts into **packets** of about 1,500 bytes. Each finds its own way. Some arrive late, some twice, some never. Nobody in the middle is responsible for the whole message.
+
+Light in glass covers about 200 km in a millisecond. London to New York is some 5,600 km, so the best possible round trip is about 56 ms. Real cables bend and real routers think, so you see 70 to 80. That is the **round-trip time**. **Bandwidth** is something else: how much arrives each second once it starts coming.
+
+::ask bandwidth
+A small page loads slowly for users in Sydney. The server is in Ireland. You buy ten times the bandwidth. What changes for them?
+- It loads about ten times faster :: Bandwidth shortens the pouring, not the journey.
++ Almost nothing :: A small page fits in a few packets. They wait for round trips of about 280 ms, and those did not change.
+- It gets slower, since bigger links queue more :: Not in general.
+::
+
+::num unit=ms tol=0.12 concept=rtt
+Opening a new HTTPS connection with TLS 1.3 takes one round trip for TCP and one for TLS. The request and its answer take one more. At 280 ms per round trip, how long until the first byte arrives?
+= 840
+Three round trips: 840 ms, before the server has spent any time at all. Keep the connection open and the next request takes 280.
+::
+
+::run
+# Time to fetch a file: round trips, then pouring
+def fetch(kb, rtt_ms, mbit, trips=3):
+    return trips * rtt_ms + kb * 8 / mbit
+for name, kb in [("small page", 50), ("photo", 2000), ("film", 4000000)]:
+    print(f"{name:>10}: far, thin {fetch(kb, 280, 50)/1000:8.1f} s | far, thick {fetch(kb, 280, 500)/1000:7.1f} s | near, thin {fetch(kb, 10, 50)/1000:7.1f} s")
+::
+
+So there are two kinds of slow. **Many small things** suffer from distance: make fewer trips, or move closer. **One big thing** suffers from bandwidth: make it smaller, or buy a fatter pipe.
+
+::note principle
+You can buy bandwidth. You cannot buy latency, only avoid it, by being nearer or by asking less often.
+::
+
+::card packet
+A message of 100 KB goes over the internet. What travels, and what may happen on the way?
+= About 70 packets of up to 1,500 bytes, each finding its way alone. Any of them may be lost, late, doubled or overtaken. Order and completeness are made at the ends, not in the middle.
+::
+
+::card rtt
+What is the fastest possible round trip over 5,000 km of fibre?
+= About 50 ms. Light in glass covers 200 km per millisecond, and it has to come back.
+::
+::card bandwidth
+More bandwidth does not help a small page load from far away. What does?
+= Fewer round trips, or a server nearer to the user.
+::
+
+=== lesson tcp
+title: A promise made of lost letters
+strand: 2
+min: 8
+teaches: tcp, handshake, flow-control
+goal: See how an unreliable network is made to look reliable.
+---
+Imagine posting a book one page at a time, by a mail service that loses pages, delivers some twice and never in order. You number the pages. Your friend writes back “I have everything up to 41”. If you hear nothing for a while, you send 42 again.
+
+That is **TCP** {tcp9293}. Numbers put pieces in order and drop duplicates. **Acknowledgements** say what arrived. A timer sends again what was not acknowledged. The program on either side sees none of it, only a stream of bytes.
+
+::seq Client, Server
+# Three letters before the first word
+Client -> Server: SYN, my numbers start at 100
+Server -> Client: SYN-ACK, mine start at 700; I have your 100
+Client -> Server: ACK, plus the request | One full round trip has passed before the server saw any request.
+Server -> Client: bytes 701–2100
+Server -x Client: bytes 2101–3500 | Lost on the way.
+Server -> Client: bytes 3501–4900
+Client -> Server: I have up to 2100 | It holds 3501–4900 but cannot pass them on yet.
+Server -> Client: bytes 2101–3500 again
+Client -> Server: I have up to 4900
+::
+
+::ask tcp
+Bytes 3501–4900 arrived. Bytes 2101–3500 are missing. What does the receiving program see?
+- The newer bytes, with a gap marked :: TCP never shows a gap. It promises an unbroken stream.
++ Nothing new until the gap is filled :: Even if the later bytes belong to a different, complete message. This is head-of-line blocking, and you will meet it again.
+- An error :: Loss is normal. TCP hides it.
+::
+
+## What the promise does not cover
+
+TCP confirms that bytes reached the other machine's *kernel*. It does not say that the program read them, understood them or saved them. If a payment service crashes right after receiving your request, TCP did its job.
+
+::ask tcp
+You send “pay €20” and the connection drops before any answer. Was it paid?
+- No. No answer means no payment :: The request may have arrived and the answer been lost.
+- Yes. TCP is reliable :: It is reliable while the connection lives.
++ You cannot know :: The request was lost, or the work was cut off, or only the answer was lost. From your side these look the same. Much of Strand 6 and Strand 7 is about living with this.
+::
+
+## Do not drown me
+
+The receiver has a buffer of limited size. In every acknowledgement it says how much room is left. When a slow program does not read, the room shrinks to nothing and the sender stops. This is **flow control**: the slow side sets the pace, and nothing piles up without limit in between.
+
+::note principle
+A receiver that can say “slower, please” is worth more than a bigger buffer. You will see this idea, **backpressure**, in queues, streams and connection pools.
+::
+
+::card tcp
+TCP says your bytes were acknowledged. What do you know?
+= The other machine's kernel has them. Not that the program read, understood or saved them.
+::
+::card handshake
+What does opening a new HTTPS connection cost before the request can leave?
+= One round trip for TCP and one more for TLS 1.3. Reuse connections.
+::
+::card flow-control
+What stops a fast sender from drowning a slow receiver in TCP?
+= The receiver advertises its free buffer space, and the sender may not exceed it.
+::
+
+=== lesson congestion
+title: How fast may I send?
+strand: 2
+min: 8
+teaches: bdp, congestion-control
+goal: Understand the guess that keeps the internet from collapsing.
+---
+In October 1986 the link between Lawrence Berkeley Laboratory and UC Berkeley, 400 yards apart, dropped from 32 kilobits per second to 40 *bits* per second {jacobson88}. Nothing was broken. Every computer noticed missing packets and sent them again, into a network that was losing packets because it was full.
+
+::ask congestion-control
+What was the missing idea?
+- Faster links :: They help until they fill, and then the same thing happens.
++ A lost packet can mean “slow down”, not only “send again” :: Everyone treated loss as an accident to be repaired. It was a message.
+- A central controller that hands out capacity :: The internet has none, and it still works.
+::
+
+Van Jacobson's answer was that each sender should keep a **congestion window**: how many unacknowledged packets it allows itself. Start small. Double each round trip until something is lost. Then back off sharply, and creep up again. No one is in charge, and the sum of all that caution keeps the network standing.
+
+::sim cwnd
+
+## The size of the pipe
+
+How much data fits “in the air” between two machines? Bandwidth times round-trip time, the **bandwidth-delay product**.
+
+::num unit=MB tol=0.1 concept=bdp
+A link carries 1 Gbit/s with a round trip of 80 ms. How many megabytes are in flight when it is full?
+= 10
+1 Gbit/s is 125 MB/s. Times 0.08 s, that is 10 MB. A sender whose window stops at 64 KB would use well under one percent of this link.
+::
+
+This explains a common puzzle: a file copies at 900 Mbit/s inside the building and at 6 Mbit/s to another continent, over the same fast link. The window is too small for the distance. Several connections in parallel, or larger buffers, fill the pipe.
+
+## Is loss the right signal?
+
+On wireless links packets vanish without any congestion, and big router buffers fill long before anything is dropped, which adds delay for everyone. **CUBIC**, the usual default, still listens to loss. Google's **BBR** instead estimates the path's bandwidth and its shortest round trip, and sends at that rate {bbr}.
+
+::note debate
+BBR can be much faster on lossy long paths. Its first version could also take more than its share from loss-based neighbours. Later versions work on this, and which is “fair” is still being argued.
+::
+
+::card bdp
+What is the bandwidth-delay product, and what is it for?
+= Bandwidth × round-trip time: the data in flight on a full path. A smaller window leaves the link partly empty.
+::
+::card congestion-control
+What did the 1986 collapse teach?
+= Loss can mean the network is full. Senders must slow down on it, not just resend.
+::
+
+=== lesson dns
+title: A name becomes an address
+strand: 2
+min: 7
+teaches: dns
+goal: Know why a change of address takes effect slowly, and sometimes not at all.
+---
+You type a name. Before anything else can happen, something must turn it into an address. The data is spread over millions of servers, no single one knows it all, and it answers in milliseconds, mostly because almost every answer is already cached {dns1034}.
+
+::seq Browser, Resolver, Root, .com, example.com
+# The long way, taken when nothing is cached
+Browser -> Resolver: www.example.com?
+Resolver -> Root: www.example.com?
+Root -> Resolver: ask .com, here is its address
+Resolver -> .com: www.example.com?
+.com -> Resolver: ask example.com's servers
+Resolver -> example.com: www.example.com?
+example.com -> Resolver: 192.0.2.10, keep it for 300 s | That number is the time to live.
+Resolver -> Browser: 192.0.2.10 | The next person who asks this resolver gets it at once.
+::
+
+::ask dns
+Your record has a time to live of 24 hours. The server dies, and you change the record to a new address. When do all users reach it?
+- At once. You changed the source :: Resolvers all over the world hold the old answer and will not ask again yet.
++ Over the next day, bit by bit :: Each copy expires on its own schedule, and some software holds on even longer.
+- After you restart the DNS server :: The copies are not on your server.
+::
+
+So you lower the time to live *before* a planned move, and wait out the old one. A short time to live means faster change and more questions to answer. It is the same trade every cache makes.
+
+::ask dns
+Why do big systems not rely on DNS alone to steer users away from a dead server?
++ Clients and resolvers keep old answers past the moment you want them gone :: You control what you publish, not who still believes it. A load balancer or a shared address in front reacts in seconds.
+- A DNS record can only hold a single address :: It can return many.
+- DNS is not encrypted, so an attacker could redirect the users to another place :: Often true, and a different problem.
+::
+
+DNS sits underneath everything, and so do its failures. In October 2021 Facebook's DNS servers saw that they had lost contact with the company's data centres and, as designed, stopped announcing themselves to the internet. Every service vanished at once {fb2021}. You can work [that outage](doc:inc-facebook) yourself in Defend.
+
+::card dns
+What does a DNS record's time to live control?
+= How long others may keep the answer. It bounds how slowly a change spreads.
+::
+::card dns
+What should you do before a planned change of address?
+= Lower the time to live, then wait until the old, longer one has run out everywhere.
+::
+
+=== lesson http
+title: Ask, answer, and who is to blame
+strand: 2
+min: 9
+teaches: http, head-of-line
+goal: Read an HTTP exchange the way a system reads it.
+---
+HTTP is a letter and a reply {http9110}. The letter has a method, a path, some headers and perhaps a body.
+
+::code http
+POST /orders HTTP/1.1
+Host: shop.example
+Content-Type: application/json
+Idempotency-Key: 6f1c0f3e
+
+{"book": 42, "copies": 1}
+::
+
+::code http
+HTTP/1.1 201 Created
+Location: /orders/9001
+
+{"id": 9001, "status": "placed"}
+::
+
+The first word matters more than it looks. **GET** promises to change nothing. **PUT** and **DELETE** may change things, and doing them twice leaves the same result as once. **POST** promises nothing.
+
+::ask http
+A proxy sent a request and the connection died before the reply. Which request may it safely send again by itself?
+- POST /orders, if it is sent within a second :: It might create a second order.
++ GET /orders/9001 :: Reading twice harms nobody.
++ PUT /orders/9001/address :: Setting the same address twice gives the same address.
++ DELETE /orders/9001 :: Gone is gone. The second reply may be 404, but the state is the same.
+::
+
+The status code says who should act. **2xx**: done. **3xx**: look elsewhere. **4xx**: you, the caller, must change something. **5xx**: the server failed and you did nothing wrong. Machines act on this: retrying a 503 makes sense, and retrying a 400 for ever does not.
+
+::ask http
+A service returns 200 with the body `{"error": "database down"}`. Who is misled?
++ The load balancer, the monitoring, the caches and the client's retry logic :: None of them reads the body. All of them see a healthy service.
+- Nobody. The body says clearly and in plain words what has happened :: Clear to a person. The machines in between only read the status.
+- Only those clients that do not read the JSON in the body :: The problem starts before the client.
+::
+
+## Three versions, one lesson
+
+HTTP/1.1 handles one request at a time per connection. A slow answer holds up the next, so browsers open six connections. **HTTP/2** mixes many requests on one connection. That solved it, except that TCP still delivers bytes strictly in order: one lost packet stalls *all* the mixed streams. **HTTP/3** replaces TCP with **QUIC**, where each stream has its own order {quic9000}. Setting up is quicker too, because transport and encryption shake hands together.
+
+::sim handshake
+
+::note principle
+Head-of-line blocking is one item holding up unrelated ones behind it. Whenever you share a line between strangers, ask what happens when the first is slow.
+::
+
+::card http
+Which HTTP methods may be repeated without changing the outcome?
+= GET, PUT and DELETE (also HEAD and OPTIONS). Not POST, unless you add an idempotency key.
+::
+::card http
+What do 4xx and 5xx tell the caller?
+= 4xx: the caller must change something. 5xx: the server failed, and trying again later may work.
+::
+::card head-of-line
+Why did HTTP/3 leave TCP?
+= TCP delivers bytes in one strict order, so one lost packet stalls every stream. QUIC orders each stream by itself.
+::
+
+=== lesson tls
+title: A secret agreed in public
+strand: 2
+min: 7
+teaches: tls
+goal: Know what the padlock proves, and what it does not.
+---
+You are in a café. Every packet you send passes through machines owned by strangers. You and your bank have never met. Yet a tenth of a second later you share a secret that nobody who watched the whole conversation can work out.
+
+::seq You, Bank
+# TLS 1.3, simplified
+You -> Bank: hello, here is half of a key | Each side sends a public half. Combining them needs a private half that never travels.
+Bank -> You: my half, my certificate, and a signature over all of this | Everything after the halves is already encrypted.
+You -> You: check: is this name signed for by someone I trust?
+You -> Bank: finished, and here is my request
+::
+
+The clever part is that two public halves give a shared secret only to those who hold a private half. The honest part is the **certificate**: a statement “this key belongs to bank.example”, signed by an authority your device already trusts. Without it you would have a perfectly private conversation with an impostor.
+
+::ask tls
+A site shows a valid certificate for `my-bank-login.example`. What do you know?
+- The site belongs to your bank, since the name says so and the lock is shown :: Nobody checked that. Anyone can register that name and get a certificate for it.
++ You are talking, privately, to whoever controls that name :: That is all it says. The padlock is about the line, not the character of the person at the end.
+- The site has been checked, and has no malware on it :: Certificate authorities do not do that.
+::
+
+## Where to end it
+
+Encryption has to stop somewhere. Commonly it ends at the gateway, which holds the certificate and passes plain requests on inside. That is simple, and it means that anyone inside your network can read them. Systems that do not trust their own network encrypt between services too, with certificates on both sides. That is **mutual TLS**.
+
+::ask tls
+In TLS 1.3 a returning client can send its first request together with its hello, without waiting (0-RTT). What must you be careful with?
+- It is sent before encryption begins, so others can read it :: It is, with a key from last time.
++ An attacker can record it and send it again :: So it must only carry requests that are safe to repeat. The specification says so itself {tls8446}.
+- It only works in one browser so far :: It is part of the standard.
+::
+
+::note covise
+The gateway Covise generates speaks plain HTTP. Before strangers can reach your system, put something that terminates TLS in front, such as Caddy or a cloud load balancer. The security guide lists this among the things that are still yours to do.
+::
+
+::card tls
+What does a valid certificate prove?
+= That you are talking to whoever controls that name. Not that they are honest.
+::
+::card tls
+Why must a TLS 0-RTT request be safe to repeat?
+= Someone who recorded it can replay it to the server.
+::
+
+=== lesson balancer
+title: One door, many rooms
+strand: 2
+min: 8
+teaches: load-balancing, health-check
+goal: Put copies behind one address, and notice when one is ill.
+---
+One server handles your traffic until the day it does not. You start a second copy. Now you need something in front that has one address and chooses.
+
+::arch
+# One server. Simple, and when it restarts everyone notices.
+user client 1,0 users
+api fastapi-service 1,1 api
+db postgres 1,2 db
+user -> api -> db
+# A gateway in front of three copies. Any one can stop.
+user client 1,0 users
+gw nginx 1,1 gateway
+a1 fastapi-service 0,2 api 1
+a2 fastapi-service 1,2 api 2
+a3 fastapi-service 2,2 api 3
+db postgres 1,3 db
+user -> gw
+gw -> a1 -> db
+gw -> a2 -> db
+gw -> a3 -> db
+::
+
+**Layer 4** balancers see connections and packets. They are fast and know nothing about the content. **Layer 7** balancers read the request, so they can send `/images` one way and `/api` another, try again elsewhere when a server fails, and end TLS. They do more work for each request.
+
+::ask load-balancing
+Three servers take turns in strict order. One of them is on an older machine and takes three times as long for each request. What happens under load?
+- Each gets a third of the requests, so all is fair :: Fair in number, not in work.
++ Requests pile up at the slow one while the others idle :: Taking turns ignores how busy each server is. Sending to the one with the fewest requests in progress fixes most of it.
+- The balancer notices that it is slow and skips it :: Taking turns looks at nothing.
+::
+
+“Fewest in progress” is a good default. With many balancers, each knows only its own requests, and all may rush to the same quiet server. A neat trick is to **pick two at random and take the less busy one**. It is almost as good as knowing everything, and it avoids the stampede.
+
+## Are you well?
+
+A balancer asks each server a question every few seconds and stops sending traffic to those that do not answer properly. What to ask is harder than it seems.
+
+::ask health-check
+Your health check runs a query on the shared database. The database has a slow minute. What does the balancer do?
+- It sends traffic to the healthy servers only :: There are none left, by this test.
++ It declares every server ill and removes them all :: A slow minute became a full outage. The check tested something the servers have in common.
+- Nothing, since the servers themselves are fine :: It does not know that. You told it otherwise.
+::
+
+So keep two questions apart. *Am I alive?* If not, restart me. *Am I ready for traffic?* If not, wait. And give the balancer a rule for the strange case: if nearly everyone looks ill, suspect the test and keep sending.
+
+::note covise
+Generated services have both: `/healthz` for alive and `/readyz` for “my dependencies are reachable”. The gateway uses `least_conn` and tries another replica when one fails. The [replica mission](mission:lose-a-replica) lets you watch it.
+::
+
+::task two-choices
+
+::card load-balancing
+Why is “fewest requests in progress” better than taking turns?
+= It notices servers that are slower or stuck with heavy requests. Taking turns does not.
+::
+::card health-check
+What is the danger of a health check that queries a shared database?
+= One slow database makes every server look ill, and the balancer removes them all.
+::

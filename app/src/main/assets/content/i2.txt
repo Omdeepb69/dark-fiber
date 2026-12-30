@@ -1,0 +1,263 @@
+=== incident inc-kinesis
+needs: threads, breakers
+title: More servers, fewer services
+strand: 1
+level: 2
+min: 9
+teaches: process-thread, scaling, blast-radius
+goal: Find a limit that nobody was counting.
+---
+25 November 2020, the day before Thanksgiving. At night, Amazon had added a little capacity to Kinesis, a service that carries streams of data. A few more servers at the front. Hours later errors appear, and then more and more.
+
+::investigate
+Errors everywhere in the front fleet. Where do you look?
++ When it began, and what happened before :: 5 :: Capacity was added between 2:44 and 3:47. The first alarms came at 5:15.
+- Memory :: 15 :: Suspicious at first, and it cost a lot of time: a wrong trail.
++ How many threads each server has :: 10 :: At the limit set in the operating system.
+- The servers at the back that hold the data :: 10 :: Healthy.
+- One customer with too much traffic :: 5 :: None.
+::
+
+::num unit=threads tol=0.02 concept=process-thread
+Each front server keeps one thread for *each other* front server. There are 3,000 servers, and you add 200. How many threads for this purpose on *each* server afterwards? (The numbers are invented. Amazon did not publish them.)
+= 3199
+Before, 2,999. The load for each server had fallen, but the *talking* had grown. Growing sideways has a price which grows with the size.
+::
+
+New servers made *every* server exceed the limit, the old ones too. Without threads, they could not build their map of who has which data. So they answered, uselessly {kinesis}.
+
+::ask incident-response
+You know the cause. You take the new servers out again. Is it over?
+- Yes. The number of threads is below the limit again, so all recovers by itself :: The old ones are in a broken state.
++ No. Each has to be restarted, and while starting builds up its map :: Too many at once, and they compete with real traffic for the same resources. So: a few hundred an hour. It took until 22:23, seventeen hours in all.
+- Yes, once everything has been restarted together :: That was just what they could not risk.
+::
+
+## The others
+Cognito, the login service, used Kinesis only to *analyse* use: unimportant. But its buffer had a bug: when Kinesis did not answer, logins blocked as well.
+
+::ask bulkhead
+What rule follows?
+- Never analyse data from servers which customers depend on :: That would be a pity.
++ An unimportant dependency must never be able to hold up an important path :: Small buffer, short time limit, throw away when full. And *test* that, by switching it off.
+- Never let one service depend on another if it can somehow be avoided :: Hardly possible.
+::
+
+And the status page? The tool for updating it needed Cognito. There was another way by hand, which few people on duty knew.
+
+::write
+Which limits in your system does nobody count? Name five, and how you would notice before they are reached.
+- Threads, open files, processes per user
+- Ports for outgoing connections, conntrack entries in the kernel
+- Connections to the database, in total over all services
+- Quotas of the cloud provider: machines, addresses, requests to its own API
+- The size of a number: ids in 32 bits
+- For each: measure the present use as a share of the limit, alarm at 70%, and calculate what happens at double the size
+::
+
+::card process-thread
+Why did adding servers break Kinesis in 2020?
+= Every front-end server kept a thread for each other one. More servers pushed all of them over the operating system's thread limit.
+::
+::card bulkhead
+How did a failure in an analytics dependency block logins in Cognito?
+= Its buffer for the optional data filled up and then blocked the request path. Optional dependencies need short timeouts and must be droppable.
+::
+
+=== incident inc-slack
+needs: orchestration, traces
+title: The first Monday after the holidays
+strand: 12
+level: 3
+min: 10
+teaches: autoscaling, observability, metastable
+goal: Watch an automatic system draw the wrong conclusion.
+---
+4 January 2021. Millions of people come back from their holidays and open Slack. All at once, with empty caches on their computers. At first there are a few errors. Then more.
+
+::investigate
+You are on duty. And the first thing you notice: your graphs do not load.
++ Log on to servers directly and look :: 10 :: Web servers are waiting for answers from the back. Many threads idle, much waiting.
++ Packet loss between the parts :: 10 :: Yes! Between your own network segments. A central network hub (AWS Transit Gateway) is overloaded.
+- Last release :: 5 :: Weeks ago. It was the holidays.
+- Database :: 10 :: It is bored.
++ How many web servers there are :: 5 :: *Fewer* than an hour ago.
+::
+
+::ask autoscaling
+Fewer servers, at the start of an overload? How can that happen?
+- A mistake by an operator :: Nobody had touched it.
++ Scaling went by CPU :: Threads that *wait* for a slow network use none. So: “little to do, remove some”. The measure said the opposite of the truth.
+- To save money :: That was its purpose, on other days.
+::
+
+Then a second rule, which looked at busy workers, saw the opposite and ordered 1,200 new servers within minutes. The service that sets up new servers has to open many files and connections. Over the same bad network. It ran into the limit for open files, and into a quota with AWS {slack2021}.
+
+::seq Network, Web servers, Scaling, Setup
+# Each part sensible, together not
+Network -> Web servers: packets lost, everything waits
+Web servers -> Scaling: little CPU
+Scaling -> Web servers: then switch some off
+Web servers -> Scaling: all workers are busy!
+Scaling -> Setup: 1,200 new ones, now
+Setup -> Setup: too many open files | Now nothing new arrives at all.
+::
+
+::ask observability
+And the graphs? The dashboards ran behind the same network hub. What do you do with that?
+- That was bad luck, and cannot be planned for :: You can plan it.
++ Monitoring must be reachable by a separate, simple path :: Slack then moved its dashboards' databases to where they were not behind the hub.
+- Learn to work from logs, without any graphs :: They worked like that for hours.
+::
+
+AWS added capacity to the hub by hand. That usually happens by itself, but not as abruptly as people come back on the first Monday of the year.
+
+::write
+Autoscaling by CPU was wrong here. Which measures would you take for a web service that mostly waits, and what danger does each have?
+- Requests in progress for each server: rises with waiting. Danger: a slow dependency makes you order more servers, which burden it even more
+- Age of the queue: close to what people feel
+- A schedule for known peaks: the first working day, the start of a sale
+- In any case: go down slowly, never below a minimum, and never when errors are high
+::
+
+::card autoscaling
+Why did Slack's autoscaling remove servers at the start of an overload?
+= It followed CPU use. Workers waiting on a lossy network use little CPU, so the fleet looked idle.
+::
+
+=== incident inc-roblox
+needs: agreement, retries
+title: 73 hours
+strand: 10
+level: 4
+min: 12
+teaches: consensus, metastable, observability
+goal: Look for a cause that hides behind a new feature.
+---
+28 October 2021. Fifty million people play on Roblox each day. In the afternoon, one server of a small group of five becomes slow. This group runs **Consul**, which knows where each of the hundreds of services is, and which ones are alive. Three days later, the company is still down.
+
+::ask consensus
+Five Consul servers with one leader. Why can hundreds of healthy services do nothing without them?
+- All of them store their players' data there, and cannot read it now :: Only little.
++ They no longer find each other, and each new start needs Consul :: A small agreement service at the centre of everything: the same position as [Chubby](doc:p-chubby).
+- They wait for permission before each request :: In a way, yes, since health is recorded there as well.
+::
+
+::investigate
+Writes to Consul take 2 seconds instead of 0.3. First idea: bad hardware. You exchange machines. It does not help. You restore an earlier state. It does not help. What now?
+- More hardware: 128 cores instead of 64 :: 60 :: It gets *worse*. Really.
++ Why it got worse with more cores :: 30 :: They fight for one single lock in the program. With two processors it takes even longer to pass it around.
++ What had been switched on lately :: 20 :: A new **streaming** feature, which was to use *less* load. For some weeks here and there, and one day before for the service that carries most of the traffic, along with 50% more machines.
+- Attack traffic :: 20 :: None.
++ Consul's disk writes, after the first cause was removed :: 60 :: Some leaders remain slow. Writing 16 KB to the log causes a list of free pages of over 7 MB to be written each time.
+::
+
+Two causes on top of one another. **One**: with much reading *and* writing at once, streaming blocked itself on a single Go channel. Switching it off helped at once. **Two**: BoltDB, the library for the Raft log, keeps a list of free pages. After a certain use that had become huge, and was written out with each entry {roblox}.
+
+::ask observability
+Why did it take so long to find?
++ The monitoring depended on Consul itself :: So nobody could see what was happening.
++ Two faults that covered each other up :: You remove one, and it stays slow.
+- Nobody was working on it at the weekend, since the makers of Consul could not be reached :: Day and night, with the makers of Consul.
+::
+
+## Starting anew
+On the third day Consul was healthy. But all the caches were empty, and fifty million people were waiting. The databases would not have stood it.
+
+::ask metastable
+How do you let people back in?
+- All at once. They have waited for three days, and the system has been repaired :: Then you are down again.
++ In steps: a share of players at random, look, more, look :: Roblox did it by DNS, 10% at a time, over most of a day.
+- Those who pay first, and the others when it is quiet :: Possible, but it does not solve the caches.
+::
+
+::write
+What would you change so that Consul's next bad day lasts an hour instead of three days?
+- Several independent groups instead of one for everything
+- Monitoring without a dependency on what it watches
+- Services remember the last known addresses and go on with them if the directory does not answer
+- Practise how to start from zero
+- New features first for a small, unimportant part, under real load, for some weeks
+::
+
+::card metastable
+How did Roblox bring its users back after the 2021 outage?
+= Gradually, by letting in a growing share of players, because caches were cold and databases could not have taken the full load.
+::
+::card observability
+What made Roblox's 73-hour outage so hard to diagnose?
+= Monitoring depended on the failing system, and two independent faults hid each other.
+::
+
+=== incident inc-dynamo
+needs: dns, races, leases
+title: An empty address
+strand: 2
+level: 4
+min: 11
+teaches: dns, race-condition, lease
+goal: Reconstruct a race between two careful robots.
+---
+19 October 2025, 23:48 on the West Coast. In Amazon's oldest and largest region, all programs that want to speak to DynamoDB hear: this address does not exist. DynamoDB itself is in perfect health.
+
+::investigate
+The name `dynamodb.us-east-1.amazonaws.com` exists, and it points to **nothing**. How does this come about?
++ Who may change this entry :: 5 :: Only an automatic system. A *planner* writes numbered plans: which balancers belong to the name. Three independent *enactors*, one in each zone, put the newest plan into DNS.
++ What the enactors were doing just before :: 10 :: One was unusually slow and still working its way through an *old* plan. A second one had just finished a much newer one, and then cleaned up.
+- A power failure in a data centre :: 5 :: No.
+- Changes made by people :: 5 :: None.
+::
+
+::seq Enactor 1, DNS, Enactor 2
+# The race
+Enactor 1 -> Enactor 1: is my plan 100 newer than what is there? yes | Checked long ago. Then it was held up.
+Enactor 2 -> DNS: plan 145
+Enactor 1 -> DNS: plan 100 | Its check is out of date. The old overwrites the new.
+Enactor 2 -> Enactor 2: clean up: plans much older than 145 can go
+Enactor 2 -> DNS: delete plan 100 | It is in use! The entry is empty.
+Enactor 1 -> DNS: next plan? refused, the state is inconsistent | From here on no robot can repair it.
+::
+
+(The plan numbers are invented for the drawing. The course of events is from Amazon's report {ddb2025}.)
+
+::ask race-condition
+Which mistake do you know from the [lesson on races](doc:races)?
++ Checking and acting are two steps, and the world changes in between :: The check had been right when it was made.
+- There were too few robots, so that one slow one could hold everything up :: Three, for safety. With one it would not have happened.
+- One of the machines had a wrong clock and took the old plan for the newer one :: Not involved.
+::
+
+::ask lease
+What would have stopped the old plan?
+- A quicker enactor, so that no plan is ever old when it arrives :: Rarer, not impossible.
++ DNS itself refuses a plan with a smaller number than the one before :: A condition *in the write*. The [fencing token](doc:leases) again. It must be checked where the state is, not by whoever wants to change it.
+- A longer pause before old plans are cleaned up :: Makes it rarer as well.
+::
+
+## After the repair
+At 2:40 the name was right again. For many, the outage had only begun. EC2 keeps a **lease** for each physical server, in DynamoDB. During the three hours they had all run out. The system tried to renew hundreds of thousands at the same time. Before it was finished, the first had run out again.
+
+::ask metastable
+What is this called, and what helps?
+- A race, and a lock helps :: A different one.
++ A metastable state :: The trigger has gone, and overload keeps itself alive. Less load helps. They limited new work and restarted parts of the system, so that the queue disappeared. New servers could be started normally only in the early afternoon.
+- Bad luck, and patience helps :: It would not have got better by itself.
+::
+
+::write
+You have a system that depends on DynamoDB in this region only. Which *cheap* precautions would have softened the three hours?
+- Know beforehand what still works without it: show old data, accept orders into a queue
+- Do not ask DNS again if the last known address works
+- Set limits for retrying, so that the return does not become a second wave
+- A copy of the most important table in another region, and a rehearsed switch
+- Do not have your own alarms and logins stand on the same region
+::
+
+::card race-condition
+What was the race behind the DynamoDB outage of October 2025?
+= A delayed worker applied an old DNS plan over a newer one after an outdated check, and a cleanup then deleted that old plan, leaving an empty record.
+::
+::card lease
+Why did EC2 not recover as soon as DynamoDB did in October 2025?
+= Leases for its servers had expired. Renewing them all at once overloaded the manager so that they expired again: congestive collapse.
+::

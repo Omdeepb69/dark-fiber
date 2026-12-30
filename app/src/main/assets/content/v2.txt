@@ -1,0 +1,462 @@
+=== interview v-chat
+needs: push, log
+title: A messenger
+strand: 9
+level: 3
+min: 25
+goal: Order, delivery and presence at a million open connections.
+teaches: realtime, partition-order
+---
+“Design a messenger: one to one, and groups. Phones come and go.”
+
+::clarify 3
+Your questions?
++ Largest group? :: 1 :: “1,000.”
++ How many online at once? :: 1 :: “Ten million.”
++ Is history kept on the server? :: 1 :: “For ever, on all devices.”
+- Voice messages? :: 1 :: “Treat them as files.”
+::
+
+::num unit=servers tol=0.25 concept=estimation
+Ten million open connections, 100,000 for each server, at most 80% full. How many servers?
+= 125
+Memory and restarts are the limit, not computing.
+::
+
+::write
+“Follow one message from Ann to Bo, who is just in a tunnel.”
+- Ann's phone gives it an id and sends it on its open connection
+- The server stores it in the conversation with the next number, and *then* confirms
+- It looks up where Bo is connected: nowhere. A push notification through the phone maker
+- Bo returns: “I have up to 498”, and gets what follows
+- Read marks are messages like any other
+::
+
+::ask partition-order
+“How do you guarantee order?”
+- By the time at which each phone sent it :: Phones have strange ideas about time.
++ One place gives out numbers for each conversation :: Between conversations no order is needed. A smaller promise that is enough, and scales.
+- By one counter for all the messages in the world :: One number machine for the whole world.
+::
+
+::ask backoff-jitter
+“One of the 125 servers is restarted. 80,000 phones reconnect.” What do you watch for?
++ That they do so at random times over a minute, and that catching up is a cheap query :: Before a planned restart, send people away gradually.
+- That each of them gets back to the same server as before, where its messages are waiting :: It should not matter.
+- Nothing. 80,000 is little for the other 124 servers, not even 700 for each of them :: In the same second, with encryption and login?
+::
+
+::write
+“Messages should be encrypted end to end. What can your server no longer do?”
+- Search, spam filters by content, previews of links
+- It still sees who writes to whom and when
+- Each device has its own key: a message to Bo is encrypted for each of Bo's devices
+- A new device: where does the history come from? From an old one, or from an encrypted backup
+::
+
+=== interview v-ride
+needs: nearby, leases
+title: Calling a car
+strand: 11
+level: 3
+min: 24
+goal: Match moving people with moving cars.
+teaches: spatial-index, lease
+---
+“Design the heart of a ride-hailing app: from ‘call’ to ‘a car is coming’.”
+
+::clarify 3
+Your questions?
++ How many drivers, how often do they report? :: 1 :: “300,000 at the peak, every four seconds.”
++ How quickly must a car be found? :: 1 :: “Within a few seconds.”
++ In how many cities? :: 1 :: “500.”
+- Tips? :: 1 :: “Later.”
+::
+
+::num unit=writes/s tol=0.05 concept=estimation
+Reports per second?
+= 75000
+300,000 ÷ 4. In memory, by city, spread over several machines.
+::
+
+::ask spatial-index
+“How do you find the nearest drivers?”
+- `ORDER BY distance LIMIT 10` :: Against 300,000 rows, for each call.
++ Grid cells as keys :: Look in my cell and its neighbours, then calculate precisely. Do not forget the neighbours, and say what happens where cells are empty: look further out.
+- A tree on longitude :: One dimension only.
+::
+
+::write
+“Two calls, one driver. Show that it cannot go wrong.”
+- The offer is a conditional write on the driver: free → offered to trip 9, until 12:00:15
+- Whoever comes second gets “no” and takes the next driver
+- No answer within 15 seconds: the offer expires by itself
+- Accepting checks once more: is the offer still mine?
+- The state of the trip is in a database, not only in the memory of a matching server
+::
+
+::ask blast-radius
+“How do you prevent a fault in one city from hitting all?”
++ Separate units, each for some cities, with its own data :: New versions go to one unit first. Trips do not cross such borders, or hardly ever, so the division costs little.
+- Better tests, and a person who approves each release :: Also. They do not limit damage.
+- One large and very safe cluster with several copies :: One fault, 500 cities.
+::
+
+=== interview v-video
+needs: edge, queues
+title: Upload, convert, watch
+strand: 8
+level: 3
+min: 22
+goal: Keep big bytes away from your own servers.
+teaches: cdn, message-queue
+---
+“Design a video site.”
+
+::clarify 3
+Your questions?
++ More uploading or more watching? :: 1 :: “500 hours of video uploaded each minute; a billion hours watched each day.”
++ How soon after uploading must it be visible? :: 1 :: “Minutes. In low quality sooner.”
++ Live? :: 1 :: “Not today.”
+- Comments? :: 1 :: “Leave them out.”
+::
+
+::num unit=Tbit/s tol=0.25 concept=bandwidth
+A billion hours a day at 4 Mbit/s: how many terabits a second on average?
+= 167
+A billion ÷ 24 = 42 million people at any moment, × 4 Mbit/s. No data centre does that, only thousands of places at the edge.
+::
+
+::write
+“From the upload to the first viewer.”
+- Upload in pieces directly to object storage, with a signed address. It can be resumed
+- Event → queue → cut into segments → convert in parallel into several qualities → playlist
+- First one quality so that it is visible soon, the others afterwards
+- Metadata in a database, with a state for each step. Workers may do a segment twice
+- The player fetches segments from the CDN and adapts the quality itself
+::
+
+::ask cost
+“Converting everything into eight qualities is expensive. Most videos are watched ten times.” What do you do?
++ Rare ones in two or three qualities :: More, and better compression, once they become popular. Computing against traffic: it pays only if watched often.
+- No conversion at all: send the original as it was uploaded :: Then a phone gets the original from the camera.
+- Delete those which nobody has watched for a year :: The creators would object.
+::
+
+::ask hit-rate
+“What does the CDN not help with?”
++ The long tail :: Millions of videos, each watched rarely. They come from your own storage. Middle layers keep some of it away.
+- Popular ones, since they cause the most traffic :: That is its strength.
++ The first request after uploading :: Someone has to be first.
+::
+
+=== interview v-kv
+needs: quorums, ring, lsm
+title: Build a key-value store
+strand: 10
+level: 4
+min: 28
+goal: Put the whole of distributed systems into one box.
+teaches: quorum, consistent-hashing, lsm, gossip
+---
+“No product. Build one yourself: `get` and `put`, more data than fits on a machine, and machines die.”
+
+::clarify 3
+Your questions?
++ More important in a split: answering, or being right? :: 1 :: “Suppose answering. We will come back to it.”
++ How large are values, how many reads and writes? :: 1 :: “Under 10 KB. Half and half.”
++ How fast? :: 1 :: “p99 under 10 ms within the data centre.”
+- Transactions? :: 1 :: “Not over several keys.”
+::
+
+::write
+“Begin with one machine. How does a `put` survive a power cut, and how does a `get` stay quick?”
+- Log first with fsync (several together), then a sorted table in memory
+- Full: written to disk as a sorted file. Merged in the background
+- Reading: memory, then files, newest first, with a Bloom filter for each
+- Deleting is a marker
+::
+
+::ask consistent-hashing
+“Now 20 machines. How do you divide the keys?”
+- `hash(key) % 20`, with the copies on the two servers that come next in the list of all servers :: At 21, nearly everything moves.
++ Consistent hashing with many virtual points, each key on the next three *different* machines, in different racks :: You have thought of the racks. Good.
+- Alphabetically: A on the first, B on the second, and the copies on a neighbour :: Possible, with a table and splitting. Then you get range queries, and hot spots.
+::
+
+::write
+“N = 3. A client writes, one of the three is dead. Go through it: write, read, and return of the dead one.”
+- W = 2 suffices: confirmed. A neighbour keeps the note for the dead one
+- R = 2: at least one has the new version. Compare versions
+- Return: notes are handed over. Read repair, and in the background a comparison by hash trees
+- Without W + R > N or with substitutes you can read old values: say so
+::
+
+::ask vector-clock
+“Both sides of a split accept a write to the same key. What does `get` return afterwards?”
+- The one with the later time :: Simple, and one write vanishes silently. Say so if you choose it.
++ Both, if neither knew of the other :: Version vectors recognise it, and the application merges. Or a CRDT, where the type allows it.
+- An error :: Then nobody can ever read it again.
+::
+
+::write
+“Now I change my mind: being right is more important.” What do you rebuild?
+- A leader for each partition, with a log over Raft or Paxos. Majority for each write
+- Reads through the leader, with a lease or a check that it still leads
+- In a split, the minority refuses
+- Storage and partitioning can stay. Hints, vector clocks and merging go
+- Latency: a round trip to the second machine for each write
+::
+
+=== interview v-crash
+needs: pools, traces
+title: The site is slow. Go.
+strand: 12
+level: 3
+min: 18
+goal: Debug aloud, in an orderly way.
+teaches: observability, incident-response, connection-pool
+---
+“No design today. Here is a system: gateway, eight API servers, PostgreSQL, Redis, a partner for exchange rates. Since 14:05 customers complain that everything is slow. I play the system. Ask me.”
+
+::investigate
+Each look costs minutes. Find the cause with as few as you can.
++ Latency and errors at the gateway, by route :: 2 :: *All* routes, p50 from 40 ms to 2.8 s, since 14:03. Hardly any errors.
++ What was changed today :: 2 :: A new version at 13:58: “show prices in local currency”.
+- CPU of the API servers :: 3 :: 12%. Less than usual.
+- CPU of the database :: 3 :: 8%. Less than usual.
++ Database connections in use and requests waiting for one :: 3 :: 80 of 80 in use. 600 are waiting.
++ A trace of one slow request :: 3 :: Waits 2.4 s for a connection. Then a query of 3 ms. Then a call to the exchange-rate partner, 1.9 s, **with the transaction still open**.
+- Redis :: 3 :: Healthy.
+- The network between API and database :: 5 :: Healthy.
+::
+
+::ask connection-pool
+“Everything has low CPU, and all is slow. What does that tell you?”
+- We need larger machines :: They are bored.
++ People are *waiting*, not computing :: So look for something of which there is a limited number: connections, threads, locks. The most important sentence in this interview.
+- The measurements are wrong :: Possible, but not the first guess.
+::
+
+::write
+“What do you do now, in the next ten minutes, and what after that?”
+- Now: roll back to the version before 13:58. Say that you are doing it
+- Check whether p50 falls. If not, the hypothesis was wrong
+- Later: fetch rates outside the transaction, with a cache, a short time limit and yesterday's rate as a fallback
+- An alarm for waiting for connections, and for transactions that stay open for more than a second
+- Why did no test find it? The test partner answers in 1 ms
+::
+
+::ask littles-law
+“Calculate: 80 connections, each held for 1.9 s. How many requests a second at most?”
++ About 42 :: 80 ÷ 1.9. Before, with 10 ms each, it was 8,000. The partner had become the limit for the whole shop.
+- 80, one each :: Only if each took a second.
+- 1,900 or so :: No.
+::
+
+::mission held-line
+
+=== interview v-search
+needs: search, outbox
+title: Search in a shop
+strand: 4
+level: 3
+min: 20
+goal: Second copies, and how to keep them right.
+teaches: inverted-index, dual-write, event-driven
+---
+“Five million products in PostgreSQL. The search with `LIKE '%shoe%'` takes four seconds. Improve it.”
+
+::clarify 3
+Your questions?
++ What should it be able to do? :: 1 :: “Tolerate typing errors, filter by size and price, best first.”
++ How quickly must a price change be visible? :: 1 :: “Within seconds. At checkout, exact.”
++ How many searches? :: 1 :: “300 a second.”
+- By photo as well? :: 1 :: “Perhaps next year.”
+::
+
+::ask inverted-index
+“Is a new system necessary at once?”
+- Yes, Elasticsearch, always :: It costs operating and a second copy of the truth.
++ Not necessarily :: PostgreSQL has full-text search and trigram indexes. For filters, ranking and typos on this scale, a search engine is worthwhile sooner or later. You named the cheap way and its limit.
+- An ordinary index on the name is enough :: Not for a match in the middle.
+::
+
+::ask dual-write
+“How do products come into the search engine?”
+- The service writes to both :: If the second fails, they differ. For ever, silently.
++ One writes to PostgreSQL only :: Changes go through an outbox or the database's log to a consumer that updates the index. Each step can be repeated. The database remains the truth.
+- Copy everything at night :: A price would be a day old.
+::
+
+::write
+“The index is broken, or you want to change its structure. How, without closing the search?”
+- Build a new index next to the old one from the database
+- Meanwhile changes go to both, or are replayed from the log afterwards
+- Compare: counts, samples, the results of a few hundred known searches
+- Switch an alias, keep the old for a day
+- It must be possible to rebuild it at any time. Otherwise it is not a copy but a second truth
+::
+
+::write
+“‘Red running shoes size 42 below €80’ returns sandals first. How do you improve results?”
+- First a set of real searches with judged results, or you will not know whether it gets better
+- Size and price are filters, not words
+- Weight the title above the description. Synonyms. Then clicks and purchases as a signal
+- Vectors for “something like”, combined with words, since article numbers must match exactly
+- Compare live with half of the visitors
+::
+
+=== interview v-jobs
+needs: leases, queues
+title: Run this at three in the morning
+strand: 10
+level: 3
+min: 20
+goal: Build a scheduler that forgets nothing and does nothing twice, almost.
+teaches: lease, idempotency, dead-letter
+---
+“Customers register jobs: ‘call this address every day at 3:00’. Ten million of them.”
+
+::clarify 3
+Your questions?
++ How punctual? :: 1 :: “Within a minute.”
++ Never twice, or never missed? :: 1 :: “Never missed. Twice should be rare.”
++ How are the times spread? :: 1 :: “You can imagine: very many at midnight.”
+- In which language? :: 1 :: “They give you a URL.”
+::
+
+::num unit=jobs/s tol=0.1 concept=estimation
+A fifth of the ten million are due at midnight, and you have a minute. How many a second?
+= 33333
+Two million ÷ 60. On average over the day it would be 116. The peak decides.
+::
+
+::write
+“How do you find what is due, and how do you prevent two schedulers from taking the same?”
+- Table with `next_run`, index on it. Divided into 100 parts, each looked after by one scheduler
+- Take in portions: `… WHERE next_run <= now() FOR UPDATE SKIP LOCKED LIMIT 500`
+- In one transaction: put into the queue (outbox) and set the next time
+- Workers call the addresses, with a time limit
+- Load what is due in the next minutes beforehand, so that midnight starts prepared
+::
+
+::ask lease
+“A scheduler takes 500 jobs and dies. What happens?”
+- They are gone, and the customers have to register them again :: They said: never missed.
++ Nothing was committed, or a lease expires, and another takes them :: A few may run twice. So each execution gets an id (`job 7, 30 December`), which the customer can use to recognise a repeat.
+- They run tomorrow at the same time, since the next moment has been set :: Missed.
+::
+
+::ask bulkhead
+“One customer's address takes 30 seconds to answer, and they have 100,000 jobs.” What do you do?
++ Limit how many run at once for each customer :: Otherwise they occupy all workers, and everybody else is late.
+- A longer time limit, so that all of their jobs get through :: Makes it worse.
+- Throw them out, or let them pay for a cluster of their own :: They are paying.
+::
+
+::write
+“Daylight saving time. The clock goes from 2 to 3. Someone has a job at 2:30.” Decide.
+- Store the rule *with its time zone*, and calculate the next moment in UTC from it
+- In spring 2:30 does not exist: run it at 3:00, say so in the documentation
+- In autumn it exists twice: once only
+- There is no right answer, only a clear one
+::
+
+=== interview v-metrics
+needs: traces
+title: Collect metrics from 100,000 machines
+strand: 12
+level: 3
+min: 20
+goal: Store numbers that never stop coming.
+teaches: cardinality, observability
+---
+“Every machine sends 100 values every ten seconds. We want graphs and alarms.”
+
+::num unit=points/s tol=0.03 concept=estimation
+How many points a second?
+= 1000000
+100,000 × 100 ÷ 10.
+::
+
+::clarify 2
+Two questions.
++ How long and how finely must it be kept? :: 1 :: “Two weeks in full, a year coarse.”
++ What is more important if things get tight: complete or current? :: 1 :: “Current. We need the alarms.”
+- Which colours for the graphs? :: 1 :: “Any.”
+::
+
+::write
+“Design the way from the machine to the alarm.”
+- An agent on each machine collects, bundles, and keeps a few minutes if nobody answers
+- Collectors distribute by series, so that each series is in one place. Two copies
+- Memory for the newest, compressed blocks on disk, then object storage; coarser after two weeks
+- Alarm rules read from memory, and do not depend on the storage for old data
+- Something outside notices if everything is silent
+::
+
+::ask cardinality
+“A team adds the label `request_id`. What happens?”
+- A nicer graph, with one line for each request :: With one point for each line.
++ Each request becomes a series of its own :: Millions an hour. Index and memory overflow, for everybody. Limit for each team and metric, refuse with a clear message, and send them to traces for such questions.
+- Nothing, since a label is only a short piece of text :: The number of series is what costs.
+::
+
+::ask percentiles
+“Someone averages the p99 of all machines. What do you say?”
+- Good idea. With thousands of machines the errors even out :: Percentiles cannot be averaged.
++ Send histograms, add the buckets, then calculate the percentile :: And choose the bucket boundaries around your objective, where precision matters.
+- Better to average the p50, as it varies much less :: The same mistake.
+::
+
+=== interview v-inventory
+needs: events, outbox
+title: One warehouse, five shops
+strand: 9
+level: 3
+min: 20
+goal: Move from calling each other to telling each other.
+teaches: event-driven, outbox, stream-processing
+---
+“Five shops ask the warehouse system for stock on every page view. It is dying. Each also writes to it directly.”
+
+::clarify 3
+Your questions?
++ How exact must the number on the page be? :: 1 :: “In stock or not. A minute old is fine.”
++ And when buying? :: 1 :: “Never sell what we do not have. Well, rarely.”
++ How often does stock change? :: 1 :: “200 times a second. It is asked for 20,000 times a second.”
+- Which database is it? :: 1 :: “An old Oracle. Do not touch it.”
+::
+
+::ask event-driven
+“What changes the most?”
+- A quicker warehouse system :: The one you may not touch.
++ Turn the direction round :: The warehouse *tells* each change, and each shop keeps its own small copy to read. 20,000 questions become 200 messages.
+- A cache with one hour :: Better, but wrong for a minute's freshness.
+::
+
+::write
+“You may not touch the old system. How do the changes come out of it?”
+- Read the database's own log (change data capture), without changing the program
+- Turn rows into events with a meaning: `stock_changed(article, left, version)`
+- The *new level*, not “minus one”: then repeats and gaps do no harm
+- Key: article, so the order within each is right
+- New shops begin with a snapshot and then follow the log. A compacted topic keeps the latest for each article
+::
+
+::ask consistency-models
+“The copy says 1, and in fact it is 0. Someone buys.” What happens?
+- They get it anyway, since the page promised it :: From where?
++ On buying, the warehouse decides, with a reservation :: If it says no, the page apologises. Rare enough. Reading from the copy, deciding at the source.
+- It cannot happen if all shops are locked at each sale :: Then we are back at the start.
+::
+
+::write
+“How do you move over without a weekend of downtime?”
+- First only collect events and compare the copy with the original for a while
+- One shop, and there a few percent of readers, then more
+- The old way stays as a way back
+- Then the writes, one shop after the other, through a new interface with idempotency keys
+- At the end, take away the old access. Otherwise somebody will still be using it in five years
+::

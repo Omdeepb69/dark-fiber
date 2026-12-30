@@ -1,0 +1,2468 @@
+=== task percentile
+title: A percentile, by hand
+strand: 5
+level: 1
+concept: percentiles
+[brief]
+Write `percentile(values, p)` with the nearest-rank method: sort the values and return the one at position `ceil(p / 100 × n)`, counting from 1.
+
+Return `None` for an empty list. Do not change the list you were given.
+[starter]
+import math
+
+def percentile(values, p):
+    return sum(values) / len(values)   # the average is not what anyone felt
+[tests]
+v = [15, 20, 35, 40, 50]
+check("median of five", percentile(v, 50), 35)
+check("p30", percentile(v, 30), 20)
+check("p100 is the largest", percentile(v, 100), 50)
+check("order does not matter", percentile([50, 15, 40, 20, 35], 40), 20)
+w = [3, 1, 2]
+percentile(w, 50)
+check("input unchanged", w, [3, 1, 2])
+check("p99 of 1..1000", percentile(list(range(1000, 0, -1)), 99), 990)
+check("empty", percentile([], 50), None)
+[solution]
+import math
+
+def percentile(values, p):
+    if not values:
+        return None
+    s = sorted(values)
+    return s[max(1, math.ceil(p / 100 * len(s))) - 1]
+[hint] `sorted()` returns a new list. `.sort()` changes the one you have.
+[hint] Positions count from 1, indexes from 0.
+
+=== task short-code
+title: Short codes for long links
+strand: 11
+level: 1
+concept: unique-ids
+[brief]
+Turn a number into a short code with 62 symbols, and back. Use `ALPHABET` in the order given: 0 is `"0"`, 61 is `"z"`, 62 is `"10"`.
+
+With 7 symbols you can name 62⁷, about 3.5 trillion links. That is why link shorteners have such short codes.
+[starter]
+ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+def encode(n):
+    return str(n)
+
+def decode(code):
+    return int(code)
+[tests]
+check("zero", encode(0), "0")
+check("last single symbol", encode(61), "z")
+check("first of two", encode(62), "10")
+check("a large one", encode(3521614606207), "zzzzzzz")
+check("back again", decode("10"), 62)
+check("round trip", [decode(encode(n)) for n in (5, 999, 123456789)], [5, 999, 123456789])
+check("shorter than decimal", len(encode(10 ** 12)) < 13, True)
+[solution]
+ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+def encode(n):
+    if n == 0:
+        return ALPHABET[0]
+    out = ""
+    while n > 0:
+        n, r = divmod(n, 62)
+        out = ALPHABET[r] + out
+    return out
+
+def decode(code):
+    n = 0
+    for c in code:
+        n = n * 62 + ALPHABET.index(c)
+    return n
+[hint] It is the same as writing a number in decimal, with 62 instead of 10: take the remainder, divide, repeat.
+[hint] Remainders come out last digit first.
+
+=== task cursor
+title: Pages that do not slip
+strand: 6
+level: 1
+concept: pagination
+[brief]
+`rows` is a list of `(created_at, id)`, **newest first**. Write `page(rows, after, size)`: the next `size` rows that come after the cursor `after`, which is the last `(created_at, id)` the client has seen, or `None` for the first page.
+
+Return `(items, next_cursor)`. The cursor is `None` when nothing is left.
+
+New rows may appear at the front at any time. No row may be shown twice.
+[starter]
+def page(rows, after, size):
+    start = 0
+    items = rows[start:start + size]
+    return items, None
+[tests]
+rows = [(50, 9), (40, 8), (40, 7), (30, 6), (20, 5)]
+a, c = page(rows, None, 2)
+check("first page", a, [(50, 9), (40, 8)])
+check("cursor is the last seen", c, (40, 8))
+newer = [(60, 10)] + rows
+b, d = page(newer, c, 2)
+check("a new row in front changes nothing", b, [(40, 7), (30, 6)])
+e, f = page(newer, d, 2)
+check("last page", (e, f), ([(20, 5)], None))
+check("same timestamp is not skipped", (40, 7) in b, True)
+gone = [r for r in rows if r != (40, 8)]
+check("works though the cursor's row was deleted", page(gone, (40, 8), 1)[0], [(40, 7)])
+check("exact end", page(rows, (30, 6), 1), ([(20, 5)], None))
+[solution]
+def page(rows, after, size):
+    rest = rows if after is None else [r for r in rows if r < after]
+    items = rest[:size]
+    more = len(rest) > size
+    return items, (items[-1] if more else None)
+[hint] Tuples compare from left to right, so `r < after` does what you need, ties included.
+[hint] To know whether something is left, look at one more row than you return.
+
+=== task lru
+title: A cache that forgets the right thing
+strand: 8
+level: 1
+concept: eviction
+[brief]
+Write a cache with room for `size` entries. When it is full, drop the one that was **used** longest ago. Reading counts as use, and so does writing.
+
+`get` returns `None` when the key is not there.
+[starter]
+class LRU:
+    def __init__(self, size):
+        self.size = size
+        self.data = {}
+
+    def get(self, key):
+        return self.data.get(key)
+
+    def put(self, key, value):
+        self.data[key] = value
+[tests]
+c = LRU(2)
+c.put("a", 1)
+c.put("b", 2)
+check("reads back", c.get("a"), 1)
+c.put("c", 3)
+check("b was used longest ago", c.get("b"), None)
+check("a was read, so it stays", c.get("a"), 1)
+c.put("a", 9)
+c.put("d", 4)
+check("writing counts as use", (c.get("a"), c.get("c")), (9, None))
+e = LRU(2)
+e.put("x", 1); e.put("x", 2); e.put("y", 3)
+check("overwriting takes no extra room", (e.get("x"), e.get("y")), (2, 3))
+big = LRU(100)
+for i in range(1000):
+    big.put(i, i)
+check("never larger than its size", sum(1 for i in range(1000) if big.get(i) is not None), 100)
+[solution]
+class LRU:
+    def __init__(self, size):
+        self.size = size
+        self.data = {}
+
+    def get(self, key):
+        if key not in self.data:
+            return None
+        value = self.data.pop(key)
+        self.data[key] = value
+        return value
+
+    def put(self, key, value):
+        if key in self.data:
+            self.data.pop(key)
+        elif len(self.data) >= self.size:
+            self.data.pop(next(iter(self.data)))
+        self.data[key] = value
+[hint] A Python dict remembers the order in which keys were inserted. What if you take a key out and put it back in?
+[hint] `next(iter(d))` is the oldest key.
+
+=== task token-bucket
+title: Allow a burst, not a flood
+strand: 6
+level: 1
+concept: token-bucket
+[brief]
+A bucket holds up to `size` tokens and gains `rate` tokens per second. `allow(now)` takes one token if there is one.
+
+The bucket starts full. Do not use a timer. Work out how much has dripped in since the last call. `now` is in seconds and may be fractional.
+[starter]
+class TokenBucket:
+    def __init__(self, size, rate):
+        self.size = size
+        self.rate = rate
+
+    def allow(self, now):
+        return True
+[tests]
+b = TokenBucket(3, 1)
+check("a burst of the bucket's size", [b.allow(0) for _ in range(4)], [True, True, True, False])
+check("half a token is not enough", b.allow(0.5), False)
+check("a second later there is one", b.allow(1.0), True)
+check("and only one", b.allow(1.0), False)
+check("never more than the size", [b.allow(100) for _ in range(4)], [True, True, True, False])
+c = TokenBucket(1, 10)
+check("sustained rate", sum(c.allow(i / 100) for i in range(100)), 10)
+[solution]
+class TokenBucket:
+    def __init__(self, size, rate):
+        self.size = size
+        self.rate = rate
+        self.tokens = size
+        self.last = None
+
+    def allow(self, now):
+        if self.last is not None:
+            self.tokens = min(self.size, self.tokens + (now - self.last) * self.rate)
+        self.last = now
+        if self.tokens >= 1 - 1e-9:
+            self.tokens -= 1
+            return True
+        return False
+[hint] Two numbers are enough: how many tokens there were, and when you last looked.
+[hint] A refused request must still move the time forward, or you count the same drip twice.
+
+=== task backoff
+title: Wait, but not in step
+strand: 7
+level: 1
+concept: backoff-jitter
+[brief]
+Write `delays(attempts, base, cap, rnd)`: a list of waiting times, one for each attempt, with **full jitter**.
+
+For attempt 0, 1, 2 … the ceiling is `base × 2^attempt`, never more than `cap`. The wait is a random share of it: `rnd()` gives a number from 0 to 1.
+
+Then write `should_retry(status)`: whether to try again after an HTTP status. Retry 429 and all 5xx except 501.
+[starter]
+def delays(attempts, base, cap, rnd):
+    return [base] * attempts
+
+def should_retry(status):
+    return status != 200
+[tests]
+check("ceilings double", delays(4, 1, 100, lambda: 1), [1, 2, 4, 8])
+check("up to the cap", delays(6, 1, 10, lambda: 1), [1, 2, 4, 8, 10, 10])
+check("half the dice, half the wait", delays(3, 2, 100, lambda: 0.5), [1, 2, 4])
+seq = [0.1, 0.9, 0.5]
+check("a new throw each time", [round(d, 3) for d in delays(3, 10, 1000, lambda: seq.pop(0))], [1, 18, 20])
+check("none", delays(0, 1, 1, lambda: 1), [])
+check("the caller's fault is not retried", [should_retry(s) for s in (400, 401, 404, 409)], [False] * 4)
+check("the server's fault is", [should_retry(s) for s in (429, 500, 502, 503)], [True] * 4)
+check("success and not implemented", (should_retry(204), should_retry(501)), (False, False))
+[solution]
+def delays(attempts, base, cap, rnd):
+    return [min(cap, base * 2 ** n) * rnd() for n in range(attempts)]
+
+def should_retry(status):
+    return status == 429 or (500 <= status < 600 and status != 501)
+[hint] `min(cap, base * 2 ** n)` is the ceiling.
+
+=== task btree-search
+title: Walk down the tree
+strand: 4
+level: 1
+concept: btree
+[brief]
+A page is a pair `(keys, children)`. `keys` are sorted. In a leaf, `children` is empty. Otherwise `children[i]` holds everything smaller than `keys[i]`, and the last child everything larger than the last key.
+
+Write `lookup(page, key)`. Return `(found, pages_read)`. The root counts as read.
+
+Then `scan(page, low, high)`: all keys from `low` to `high`, both included, in order. This is why databases love sorted trees.
+[starter]
+def lookup(page, key):
+    return False, 1
+
+def scan(page, low, high):
+    return []
+[tests]
+leaf = lambda *k: (list(k), [])
+tree = ([20, 40], [([5, 10], [leaf(1, 3), leaf(6, 8), leaf(12, 15)]), ([30], [leaf(22, 25), leaf(33, 38)]), ([50, 60], [leaf(44, 47), leaf(52), leaf(70, 80)])])
+check("in the root", lookup(tree, 40), (True, 1))
+check("in the middle", lookup(tree, 30), (True, 2))
+check("in a leaf", lookup(tree, 52), (True, 3))
+check("the far left", lookup(tree, 1), (True, 3))
+check("the far right", lookup(tree, 80), (True, 3))
+check("not there, and quickly sure", lookup(tree, 7), (False, 3))
+check("a range over several pages", scan(tree, 8, 25), [8, 10, 12, 15, 20, 22, 25])
+check("an empty range", scan(tree, 81, 99), [])
+check("everything", len(scan(tree, 0, 100)), 22)
+[solution]
+import bisect
+
+def lookup(page, key):
+    read = 0
+    while True:
+        read += 1
+        keys, children = page
+        i = bisect.bisect_left(keys, key)
+        if i < len(keys) and keys[i] == key:
+            return True, read
+        if not children:
+            return False, read
+        page = children[i]
+
+def scan(page, low, high):
+    keys, children = page
+    out = []
+    for i in range(len(keys) + 1):
+        if children and (i == 0 or keys[i - 1] <= high) and (i == len(keys) or keys[i] >= low):
+            out += scan(children[i], low, high)
+        if i < len(keys) and low <= keys[i] <= high:
+            out.append(keys[i])
+    return out
+[hint] `bisect.bisect_left(keys, key)` gives the index of the first key that is not smaller. It is also the number of the child to follow.
+[hint] For the scan: visit child 0, key 0, child 1, key 1, and so on. First make it right, then skip children that cannot contain anything.
+
+=== task counter-cas
+title: Count without a lock
+strand: 5
+level: 2
+concept: locking
+[brief]
+A store offers two operations: `read(key)` returns `(value, version)`, and `write_if(key, value, version)` stores only if the version is still the same, and returns whether it did. This is **optimistic locking**, or compare-and-set.
+
+Write `add(store, key, n)`, which adds safely, although others may write at any time between your read and your write. Give up after 10 attempts and raise `RuntimeError`.
+[starter]
+def add(store, key, n):
+    value, version = store.read(key)
+    store.write_if(key, value + n, version)
+[tests]
+class Store:
+    def __init__(self, meddle):
+        self.v = 100
+        self.ver = 1
+        self.meddle = meddle
+        self.tries = 0
+    def read(self, key):
+        return self.v, self.ver
+    def write_if(self, key, value, version):
+        self.tries += 1
+        if self.meddle > 0:
+            self.meddle -= 1
+            self.v += 1
+            self.ver += 1
+        if version != self.ver:
+            return False
+        self.v = value
+        self.ver += 1
+        return True
+
+s = Store(0)
+add(s, "k", 5)
+check("undisturbed", s.v, 105)
+s = Store(3)
+add(s, "k", 5)
+check("three others got in first, nothing is lost", s.v, 108)
+check("it tried again with fresh data", s.tries, 4)
+s = Store(99)
+try:
+    add(s, "k", 5)
+    got = "no error"
+except RuntimeError:
+    got = "gave up"
+check("does not try for ever", (got, s.tries), ("gave up", 10))
+[solution]
+def add(store, key, n):
+    for _ in range(10):
+        value, version = store.read(key)
+        if store.write_if(key, value + n, version):
+            return value + n
+    raise RuntimeError("too much contention on " + str(key))
+[hint] Look at what `write_if` returns.
+[hint] Read again before each attempt. The old value is exactly what is no longer true.
+
+=== task wal-recovery
+title: Bring it back from the log
+strand: 4
+level: 2
+concept: wal
+[brief]
+A database crashed. You have the pages as they are on the disk, and the log. Bring back exactly the transactions that committed.
+
+Log records: `("set", tx, key, old, new)` and `("commit", tx)`. Pages: `{key: value}`. Some changes reached the disk before the crash, others did not, and no one knows which.
+
+Write `recover(pages, log)` and return the right pages. **Redo** what committed, **undo** what did not. Running it twice must do no harm, since the machine can crash during recovery too.
+[starter]
+def recover(pages, log):
+    pages = dict(pages)
+    for record in log:
+        if record[0] == "set":
+            _, tx, key, old, new = record
+            pages[key] = new
+    return pages
+[tests]
+log = [("set", 1, "a", 100, 70), ("set", 1, "b", 50, 80), ("commit", 1)]
+check("nothing had reached the disk", recover({"a": 100, "b": 50}, log), {"a": 70, "b": 80})
+check("one page had", recover({"a": 70, "b": 50}, log), {"a": 70, "b": 80})
+half = [("set", 2, "a", 100, 70), ("set", 2, "b", 50, 80)]
+check("no commit, so take it back", recover({"a": 70, "b": 50}, half), {"a": 100, "b": 50})
+mix = [("set", 1, "x", 1, 2), ("set", 2, "y", 5, 6), ("commit", 1), ("set", 2, "y", 6, 7), ("set", 3, "z", 0, 9), ("commit", 3)]
+want = {"x": 2, "y": 5, "z": 9}
+check("several at once", recover({"x": 1, "y": 7, "z": 0}, mix), want)
+check("undo goes backwards", recover({"x": 2, "y": 6, "z": 9}, mix)["y"], 5)
+check("twice is the same as once", recover(recover({"x": 1, "y": 7, "z": 0}, mix), mix), want)
+p = {"a": 1}
+recover(p, [("set", 1, "a", 1, 2), ("commit", 1)])
+check("does not touch its input", p, {"a": 1})
+[solution]
+def recover(pages, log):
+    pages = dict(pages)
+    done = {r[1] for r in log if r[0] == "commit"}
+    for r in log:
+        if r[0] == "set" and r[1] in done:
+            pages[r[2]] = r[4]
+    for r in reversed(log):
+        if r[0] == "set" and r[1] not in done:
+            pages[r[2]] = r[3]
+    return pages
+[hint] First go through the log once and note who committed.
+[hint] A key changed twice by the same loser must end at the *first* old value. So walk backwards when undoing.
+
+=== task bloom
+title: Surely not, or probably
+strand: 4
+level: 2
+concept: bloom-filter
+[brief]
+Build a Bloom filter with `bits` bits and `hashes` hash functions. `add(item)` sets bits, `might_contain(item)` checks them.
+
+You have `hash64(text)`, which gives a large, well-mixed number. For the *i*-th hash, use `hash64(f"{i}:{item}") % bits`.
+
+Then write `best_hashes(bits, items)`: the number of hash functions with the fewest false positives, `round(bits / items × ln 2)`, at least 1.
+[starter]
+import math
+
+class Bloom:
+    def __init__(self, bits, hashes):
+        self.bits = [False] * bits
+
+    def add(self, item):
+        pass
+
+    def might_contain(self, item):
+        return True
+
+def best_hashes(bits, items):
+    return 1
+[tests]
+b = Bloom(10000, 7)
+for i in range(1000):
+    b.add(f"key{i}")
+check("never forgets what was added", all(b.might_contain(f"key{i}") for i in range(1000)), True)
+wrong = sum(b.might_contain(f"other{i}") for i in range(2000))
+check("lets few strangers through (under 2%)", wrong < 40, True)
+check("but not none: it is probabilistic", wrong > 0, True)
+check("an empty filter knows nothing", Bloom(100, 3).might_contain("x"), False)
+one = Bloom(10000, 7)
+one.add("x")
+check("sets at most one bit per hash", 1 <= sum(1 for v in one.bits if v) <= 7, True)
+check("10 bits per item", best_hashes(10000, 1000), 7)
+check("at least one", best_hashes(10, 1000), 1)
+[solution]
+import math
+
+class Bloom:
+    def __init__(self, bits, hashes):
+        self.bits = [False] * bits
+        self.hashes = hashes
+
+    def _places(self, item):
+        return [hash64(f"{i}:{item}") % len(self.bits) for i in range(self.hashes)]
+
+    def add(self, item):
+        for p in self._places(item):
+            self.bits[p] = True
+
+    def might_contain(self, item):
+        return all(self.bits[p] for p in self._places(item))
+
+def best_hashes(bits, items):
+    return max(1, round(bits / items * math.log(2)))
+[hint] Both methods need the same list of places. Write that once.
+[hint] `might_contain` is true only if **all** the bits are set.
+
+=== task lsm-store
+title: A small storage engine
+strand: 4
+level: 3
+concept: lsm
+[brief]
+Build an LSM store.
+
+- `put(key, value)` goes into memory. With `limit` keys there, flush them to disk as one sorted table, a list of `(key, value)`.
+- `delete(key)` is a write too: store `TOMBSTONE`.
+- `get(key)` looks in memory, then in the tables, **newest first**. Return `None` if it is absent or deleted.
+- `compact()` merges all tables into one, keeps only the newest value of each key, and drops tombstones.
+
+`self.tables` holds the tables, newest first.
+[starter]
+TOMBSTONE = "<deleted>"
+
+class LSM:
+    def __init__(self, limit):
+        self.limit = limit
+        self.memory = {}
+        self.tables = []
+
+    def put(self, key, value):
+        self.memory[key] = value
+
+    def delete(self, key):
+        self.memory.pop(key, None)
+
+    def get(self, key):
+        return self.memory.get(key)
+
+    def compact(self):
+        pass
+[tests]
+s = LSM(2)
+s.put("b", 1); s.put("a", 1)
+check("flushed when full, and sorted", (s.memory, s.tables), ({}, [[("a", 1), ("b", 1)]]))
+check("read from disk", s.get("b"), 1)
+s.put("a", 2)
+check("memory wins over disk", s.get("a"), 2)
+s.put("c", 3)
+check("newest table wins", (s.get("a"), len(s.tables)), (2, 2))
+s.delete("b")
+check("a deletion hides the old value on disk", s.get("b"), None)
+s.put("d", 4)
+s.compact()
+check("one sorted table, no old versions, no tombstones", s.tables, [[("a", 2), ("c", 3), ("d", 4)]])
+check("still right after compaction", [s.get(k) for k in "abcd"], [2, None, 3, 4])
+s.put("a", 7)
+check("a table is never changed", (s.get("a"), s.tables[0][0]), (7, ("a", 2)))
+[solution]
+TOMBSTONE = "<deleted>"
+
+class LSM:
+    def __init__(self, limit):
+        self.limit = limit
+        self.memory = {}
+        self.tables = []
+
+    def put(self, key, value):
+        self.memory[key] = value
+        if len(self.memory) >= self.limit:
+            self.tables.insert(0, sorted(self.memory.items()))
+            self.memory = {}
+
+    def delete(self, key):
+        self.put(key, TOMBSTONE)
+
+    def get(self, key):
+        found = self.memory.get(key)
+        for table in self.tables:
+            if found is not None:
+                break
+            found = dict(table).get(key)
+        return None if found == TOMBSTONE else found
+
+    def compact(self):
+        merged = {}
+        for table in reversed(self.tables):
+            merged.update(table)
+        self.tables = [sorted((k, v) for k, v in merged.items() if v != TOMBSTONE)]
+[hint] `delete` cannot just remove the key from memory. An older value may be on disk, and it would come back to life.
+[hint] For compaction, start with the oldest table and let newer ones overwrite.
+[hint] Dropping tombstones is safe only because *all* tables are merged. Think about what would happen if you merged only the two newest.
+
+=== task mvcc
+title: Let them read the past
+strand: 4
+level: 3
+concept: mvcc
+[brief]
+Build a small store with **snapshot isolation**.
+
+- `begin()` returns a transaction number. It sees everything that was committed *before* it began, plus its own writes.
+- `read(tx, key)` and `write(tx, key, value)`.
+- `commit(tx)` returns `True`, or `False` if another transaction, committed after this one began, wrote one of the same keys. Then none of its writes count. **First committer wins.**
+[starter]
+class Store:
+    def __init__(self):
+        self.data = {}
+        self.next = 1
+
+    def begin(self):
+        self.next += 1
+        return self.next
+
+    def read(self, tx, key):
+        return self.data.get(key)
+
+    def write(self, tx, key, value):
+        self.data[key] = value
+
+    def commit(self, tx):
+        return True
+[tests]
+s = Store()
+t = s.begin(); s.write(t, "x", 10)
+check("sees its own write", s.read(t, "x"), 10)
+u = s.begin()
+check("others do not, before the commit", s.read(u, "x"), None)
+check("commits", s.commit(t), True)
+check("a snapshot does not move", s.read(u, "x"), None)
+v = s.begin()
+check("a later one sees it", s.read(v, "x"), 10)
+a = s.begin(); b = s.begin()
+s.write(a, "x", s.read(a, "x") + 1)
+s.write(b, "x", s.read(b, "x") + 1)
+check("first committer wins", (s.commit(a), s.commit(b)), (True, False))
+c = s.begin()
+check("no lost update: the loser left nothing", s.read(c, "x"), 11)
+d = s.begin(); e = s.begin()
+s.write(d, "p", 1); s.write(e, "q", 1)
+check("different keys do not conflict", (s.commit(d), s.commit(e)), (True, True))
+[solution]
+class Store:
+    def __init__(self):
+        self.versions = {}
+        self.clock = 0
+        self.next = 0
+        self.open = {}
+
+    def begin(self):
+        self.next += 1
+        self.open[self.next] = (self.clock, {})
+        return self.next
+
+    def read(self, tx, key):
+        start, mine = self.open[tx]
+        if key in mine:
+            return mine[key]
+        value = None
+        for at, v in self.versions.get(key, []):
+            if at <= start:
+                value = v
+        return value
+
+    def write(self, tx, key, value):
+        self.open[tx][1][key] = value
+
+    def commit(self, tx):
+        start, mine = self.open.pop(tx)
+        for key in mine:
+            if any(at > start for at, _ in self.versions.get(key, [])):
+                return False
+        self.clock += 1
+        for key, value in mine.items():
+            self.versions.setdefault(key, []).append((self.clock, value))
+        return True
+[hint] Keep a list of `(commit time, value)` for each key, and never overwrite. Keep each transaction's own writes apart until it commits.
+[hint] “What does this snapshot see?” is: the newest version whose commit time is not after my start.
+[hint] Two doctors going off call would still get through here: that is write skew. Can you see why?
+
+=== task inverted-index
+title: A search engine in twenty lines
+strand: 4
+level: 2
+concept: inverted-index
+[brief]
+Write `build(docs)`, which turns `{doc_id: text}` into `{word: sorted list of doc_ids}`. Words are lower case, split at spaces, and `.` and `,` do not belong to them.
+
+Then `search(index, query)`: the ids of documents that contain **all** the words. Walk the two sorted lists side by side rather than turning them into sets, and begin with the shortest list. Real engines do so because the lists can be huge and lie on disk.
+[starter]
+def build(docs):
+    return {}
+
+def search(index, query):
+    return []
+[tests]
+docs = {3: "Dark fiber, unlit.", 1: "Fiber carries light", 7: "dark matter", 9: "the DARK side of fiber fiber"}
+ix = build(docs)
+check("sorted, each document once", ix["fiber"], [1, 3, 9])
+check("case and punctuation are gone", ix["dark"], [3, 7, 9])
+check("unlit", ix.get("unlit"), [3])
+check("both words", search(ix, "dark fiber"), [3, 9])
+check("three words", search(ix, "side Fiber dark"), [9])
+check("an unknown word finds nothing", search(ix, "dark energy"), [])
+check("one word", search(ix, "light"), [1])
+check("no words", search(ix, ""), [])
+[solution]
+def build(docs):
+    index = {}
+    for doc_id in sorted(docs):
+        for word in set(docs[doc_id].lower().replace(".", "").replace(",", "").split()):
+            index.setdefault(word, []).append(doc_id)
+    return index
+
+def intersect(a, b):
+    out = []
+    i = j = 0
+    while i < len(a) and j < len(b):
+        if a[i] == b[j]:
+            out.append(a[i])
+            i += 1
+            j += 1
+        elif a[i] < b[j]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+def search(index, query):
+    lists = sorted((index.get(w, []) for w in query.lower().split()), key=len)
+    if not lists:
+        return []
+    result = lists[0]
+    for other in lists[1:]:
+        result = intersect(result, other)
+    return result
+[hint] If you go through the documents in sorted order, every list is sorted by itself.
+[hint] Two pointers: if both show the same id, keep it and move both. Otherwise move the smaller one.
+
+=== task queue-sim
+title: Watch a queue form
+strand: 5
+level: 2
+concept: queueing
+[brief]
+Simulate a line in front of `servers` servers. `arrivals` are times, in order. `works[i]` is how long request *i* needs. Each request goes to the server that is free first.
+
+Return a list with each request's **time in the system**: from arrival to completion, waiting included.
+[starter]
+import heapq
+
+def simulate(arrivals, works, servers):
+    return works[:]
+[tests]
+check("nobody waits", simulate([0, 10, 20], [5, 5, 5], 1), [5, 5, 5])
+check("a line forms", simulate([0, 1, 2], [5, 5, 5], 1), [5, 9, 13])
+check("two servers", simulate([0, 1, 2], [5, 5, 5], 2), [5, 5, 8])
+check("one slow job blocks one server", simulate([0, 1, 2, 3], [100, 2, 2, 2], 2), [100, 2, 3, 4])
+import random
+random.seed(1)
+def mean_time(rho, n=4000):
+    t, arr = 0.0, []
+    for _ in range(n):
+        t += random.expovariate(rho)
+        arr.append(t)
+    r = simulate(arr, [random.expovariate(1.0) for _ in range(n)], 1)
+    return sum(r) / n
+half, busy = mean_time(0.5), mean_time(0.9)
+check("at 50% busy about 2 times the work", 1.6 < half < 2.5, True)
+check("at 90% several times worse", busy > 2.5 * half, True)
+[solution]
+import heapq
+
+def simulate(arrivals, works, servers):
+    free = [0] * servers
+    out = []
+    for at, work in zip(arrivals, works):
+        start = max(at, heapq.heappop(free))
+        end = start + work
+        heapq.heappush(free, end)
+        out.append(end - at)
+    return out
+[hint] Keep a heap with the time at which each server becomes free.
+[hint] Work begins at the later of two moments: when the request arrives, and when a server is free.
+
+=== task idempotency-store
+title: Charge once, however often they ask
+strand: 6
+level: 2
+concept: idempotency
+[brief]
+`charge(amount)` moves money and returns a receipt. Write `handle(key, amount)` so that the same key charges only once and every repeat gets the **first** receipt.
+
+- The same key with a *different* amount: raise `ValueError`.
+- If `charge` raises an error, nothing was charged, and a later attempt with the same key may try again.
+- A second request with the same key while the first is still running: raise `RuntimeError("in progress")`. The tests simulate it by calling `handle` from inside `charge`.
+[starter]
+class Payments:
+    def __init__(self, charge):
+        self.charge = charge
+        self.seen = {}
+
+    def handle(self, key, amount):
+        return self.charge(amount)
+[tests]
+calls = []
+def charge(amount):
+    calls.append(amount)
+    if amount == 13:
+        calls.pop()
+        raise OSError("bank is down")
+    return f"receipt {len(calls)}"
+p = Payments(charge)
+check("first time", p.handle("k1", 20), "receipt 1")
+check("the repeat gets the same receipt", p.handle("k1", 20), "receipt 1")
+check("and was charged once", calls, [20])
+check("another key is another payment", p.handle("k2", 20), "receipt 2")
+def attempt(f):
+    try:
+        return f()
+    except Exception as e:
+        return type(e).__name__
+check("same key, different amount", attempt(lambda: p.handle("k1", 99)), "ValueError")
+check("a failure is reported", attempt(lambda: p.handle("k3", 13)), "OSError")
+check("and does not block the key", attempt(lambda: p.handle("k3", 13)), "OSError")
+inner = []
+def slow(amount):
+    inner.append(attempt(lambda: q.handle("same", amount)))
+    return "paid"
+q = Payments(slow)
+check("the outer one succeeds", q.handle("same", 5), "paid")
+check("the one in between was turned away", inner, ["RuntimeError"])
+[solution]
+class Payments:
+    def __init__(self, charge):
+        self.charge = charge
+        self.seen = {}
+
+    def handle(self, key, amount):
+        if key in self.seen:
+            first, receipt = self.seen[key]
+            if first != amount:
+                raise ValueError("key was used for another amount")
+            if receipt is None:
+                raise RuntimeError("in progress")
+            return receipt
+        self.seen[key] = (amount, None)
+        try:
+            receipt = self.charge(amount)
+        except Exception:
+            del self.seen[key]
+            raise
+        self.seen[key] = (amount, receipt)
+        return receipt
+[hint] Claim the key *before* you charge, with a mark that says “not finished”.
+[hint] In a database, claiming is an INSERT with a unique constraint. A dict works here because this program does one thing at a time.
+[hint] A timeout from a real bank is worse than an error: you do not know whether it charged. Then you must not free the key, but ask the bank.
+
+=== task breaker
+title: Stop calling
+strand: 7
+level: 2
+concept: circuit-breaker
+[brief]
+Write a circuit breaker. `call(f, now)` runs `f()` and returns its result.
+
+- After `limit` failures **in a row** it opens. While it is open, raise `Open` without running `f`.
+- `pause` seconds after opening, let one call through. If that works, close. If it fails, open again for another `pause`.
+- Errors from `f` are passed on.
+[starter]
+class Open(Exception):
+    pass
+
+class Breaker:
+    def __init__(self, limit, pause):
+        self.limit = limit
+        self.pause = pause
+
+    def call(self, f, now):
+        return f()
+[tests]
+ran = []
+def ok():
+    ran.append("ok")
+    return "fine"
+def bad():
+    ran.append("bad")
+    raise OSError("down")
+def t(b, f, now):
+    try:
+        return b.call(f, now)
+    except Open:
+        return "open"
+    except OSError:
+        return "error"
+b = Breaker(3, 10)
+check("lets calls through", t(b, ok, 0), "fine")
+check("failures are passed on", [t(b, bad, i) for i in (1, 2)], ["error", "error"])
+check("a success resets the count", [t(b, ok, 3), t(b, bad, 4), t(b, bad, 5), t(b, bad, 6)], ["fine", "error", "error", "error"])
+n = len(ran)
+check("now it is open", [t(b, ok, 7), t(b, ok, 15)], ["open", "open"])
+check("and nothing was called", len(ran), n)
+check("the trial fails, so it stays open", [t(b, bad, 16), t(b, ok, 17), t(b, ok, 25)], ["error", "open", "open"])
+check("the trial works, so it closes", [t(b, ok, 26), t(b, ok, 27)], ["fine", "fine"])
+check("and counts from zero", [t(b, bad, 28), t(b, bad, 29), t(b, ok, 30)], ["error", "error", "fine"])
+[solution]
+class Open(Exception):
+    pass
+
+class Breaker:
+    def __init__(self, limit, pause):
+        self.limit = limit
+        self.pause = pause
+        self.failures = 0
+        self.opened = None
+
+    def call(self, f, now):
+        if self.opened is not None and now - self.opened < self.pause:
+            raise Open()
+        try:
+            result = f()
+        except Exception:
+            self.failures += 1
+            if self.opened is not None or self.failures >= self.limit:
+                self.opened = now
+            raise
+        self.failures = 0
+        self.opened = None
+        return result
+[hint] You need two facts: how many failures in a row, and when it opened (or `None`).
+[hint] “Half-open” needs no state of its own here: it is open, and the pause is over.
+
+=== task partitioner
+title: Same key, same place
+strand: 9
+level: 1
+concept: partition-order
+[brief]
+Write `partition(key, count)`: the partition for a key, from `hash64(key)`. The same key always gives the same one.
+
+Then `assign(partitions, consumers)`: spread partition numbers `0 … partitions-1` over the consumers. Return `{consumer: [partitions]}`. No consumer may have more than one more than another, and each consumer appears, even with an empty list.
+
+Last, `lag(ends, offsets)`: per partition, how many messages are still unread. A partition without an offset has not been read at all.
+[starter]
+def partition(key, count):
+    return 0
+
+def assign(partitions, consumers):
+    return {c: list(range(partitions)) for c in consumers}
+
+def lag(ends, offsets):
+    return {}
+[tests]
+check("stable", partition("order-7", 6) == partition("order-7", 6), True)
+check("within range", all(0 <= partition(f"k{i}", 6) < 6 for i in range(200)), True)
+counts = [0] * 6
+for i in range(6000):
+    counts[partition(f"k{i}", 6)] += 1
+check("roughly even", max(counts) < 1.2 * min(counts), True)
+a = assign(6, ["c1", "c2"])
+check("each partition once", sorted(a["c1"] + a["c2"]), [0, 1, 2, 3, 4, 5])
+sizes = sorted(len(v) for v in assign(7, ["a", "b", "c"]).values())
+check("fair", sizes, [2, 2, 3])
+b = assign(2, ["a", "b", "c"])
+check("more consumers than partitions: someone is idle", sorted(len(v) for v in b.values()), [0, 1, 1])
+check("lag", lag({0: 100, 1: 40, 2: 7}, {0: 90, 1: 40}), {0: 10, 1: 0, 2: 7})
+[solution]
+def partition(key, count):
+    return hash64(key) % count
+
+def assign(partitions, consumers):
+    out = {c: [] for c in consumers}
+    for p in range(partitions):
+        out[consumers[p % len(consumers)]].append(p)
+    return out
+
+def lag(ends, offsets):
+    return {p: end - offsets.get(p, 0) for p, end in ends.items()}
+[hint] Hand out partitions like cards.
+[hint] Why not Python's own `hash()`? For text it gives different values in each process. Two producers would disagree.
+
+=== task outbox-relay
+title: Never lost, sometimes twice
+strand: 9
+level: 2
+concept: outbox
+[brief]
+`outbox` is a list of rows `{"id", "payload", "sent"}`. Write `relay(outbox, publish)`: publish the unsent rows **in order**, and mark each one as sent *after* it was published. If `publish` raises, stop there. Nothing behind it may overtake it.
+
+Then write `Consumer.handle(id, payload)`, which adds the payload to `total`, once per id, however often it is delivered.
+[starter]
+def relay(outbox, publish):
+    for row in outbox:
+        row["sent"] = True
+        publish(row["id"], row["payload"])
+
+class Consumer:
+    def __init__(self):
+        self.total = 0
+
+    def handle(self, id, payload):
+        self.total += payload
+[tests]
+def rows():
+    return [{"id": "m1", "payload": 5, "sent": True}, {"id": "m2", "payload": 7, "sent": False}, {"id": "m3", "payload": 9, "sent": False}]
+box, got = rows(), []
+relay(box, lambda i, p: got.append(i))
+check("only the unsent, in order", got, ["m2", "m3"])
+check("marked", [r["sent"] for r in box], [True, True, True])
+box, got = rows(), []
+def flaky(i, p):
+    if i == "m2" and not got:
+        got.append("tried")
+        raise OSError("broker is down")
+    got.append(i)
+try:
+    relay(box, flaky)
+except OSError:
+    pass
+check("not marked if it was not published", [r["sent"] for r in box], [True, False, False])
+check("the next did not overtake", got, ["tried"])
+relay(box, flaky)
+check("later everything arrives", got, ["tried", "m2", "m3"])
+c = Consumer()
+for i, p in [("m2", 7), ("m3", 9), ("m2", 7)]:
+    c.handle(i, p)
+check("a repeat does nothing", c.total, 16)
+[solution]
+def relay(outbox, publish):
+    for row in outbox:
+        if row["sent"]:
+            continue
+        try:
+            publish(row["id"], row["payload"])
+        except OSError:
+            return
+        row["sent"] = True
+
+class Consumer:
+    def __init__(self):
+        self.total = 0
+        self.seen = set()
+
+    def handle(self, id, payload):
+        if id in self.seen:
+            return
+        self.seen.add(id)
+        self.total += payload
+[hint] Mark first or publish first? One order can lose a message, the other can repeat it. You know which of the two is repairable.
+
+=== task tumbling-window
+title: Count by when it happened
+strand: 9
+level: 3
+concept: event-time
+[brief]
+Events arrive as `(event_time, key)`, not always in order. Count them per key and window of `size` seconds. The window starts at `event_time // size * size`.
+
+The **watermark** is the largest event time seen so far, minus `lateness`. As soon as the watermark reaches the *end* of a window, publish it: append `(window_start, counts)` to `self.out`, oldest first, and forget the window. An event for a window that was already published is too late: count it in `self.dropped`.
+[starter]
+class Windows:
+    def __init__(self, size, lateness):
+        self.size = size
+        self.lateness = lateness
+        self.out = []
+        self.dropped = 0
+
+    def add(self, at, key):
+        pass
+[tests]
+w = Windows(60, 10)
+for at, k in [(5, "a"), (50, "a"), (59, "b"), (65, "a")]:
+    w.add(at, k)
+check("not yet: the watermark is at 55", w.out, [])
+w.add(58, "a")
+check("a late one still counts", w.out, [])
+w.add(70, "b")
+check("the watermark reaches 60", w.out, [(0, {"a": 3, "b": 1})])
+w.add(30, "a")
+check("too late now", (w.dropped, len(w.out)), (1, 1))
+w.add(400, "z")
+check("a jump closes everything before it", w.out[1:], [(60, {"a": 1, "b": 1})])
+v = Windows(10, 0)
+for at in (35, 1, 12, 22):
+    v.add(at, "k")
+check("old windows cannot open again", (v.dropped, v.out), (3, []))
+u = Windows(10, 30)
+for at in (25, 5, 15, 100):
+    u.add(at, "k")
+check("published oldest first", [s for s, _ in u.out], [0, 10, 20])
+[solution]
+class Windows:
+    def __init__(self, size, lateness):
+        self.size = size
+        self.lateness = lateness
+        self.out = []
+        self.dropped = 0
+        self.open = {}
+        self.latest = None
+
+    def add(self, at, key):
+        self.latest = at if self.latest is None else max(self.latest, at)
+        mark = self.latest - self.lateness
+        start = at // self.size * self.size
+        if start + self.size <= mark:
+            self.dropped += 1
+        else:
+            counts = self.open.setdefault(start, {})
+            counts[key] = counts.get(key, 0) + 1
+        for s in sorted(self.open):
+            if s + self.size <= mark:
+                self.out.append((s, self.open.pop(s)))
+[hint] A window is finished when `start + size <= watermark`. The same test tells you whether a new event comes too late.
+[hint] `sorted(self.open)` makes a list, so you may remove entries while you walk through it.
+
+=== task lamport
+title: Clocks without time
+strand: 10
+level: 1
+concept: vector-clock
+[brief]
+Write a machine with a **Lamport clock**. Every step adds 1. `send()` returns the number that travels with the message. `receive(n)` takes the larger of its own and the message's number, then adds 1. All three return the new value.
+
+Then write `order(events)`: `events` are `(number, machine)`. Return them in a total order that everyone agrees on: by number, and by machine for equal numbers.
+[starter]
+class Machine:
+    def __init__(self):
+        self.clock = 0
+
+    def step(self):
+        return 0
+
+    def send(self):
+        return 0
+
+    def receive(self, n):
+        return 0
+
+def order(events):
+    return events
+[tests]
+a, b, c = Machine(), Machine(), Machine()
+check("counts", (a.step(), a.step()), (1, 2))
+m = a.send()
+check("a message carries the clock", m, 3)
+check("the receiver jumps ahead", b.receive(m), 4)
+for _ in range(9):
+    c.step()
+check("but never back", c.receive(b.send()), 10)
+check("cause before effect", m < b.clock, True)
+check("one order for all", order([(2, "B"), (1, "C"), (2, "A")]), [(1, "C"), (2, "A"), (2, "B")])
+[solution]
+class Machine:
+    def __init__(self):
+        self.clock = 0
+
+    def step(self):
+        self.clock += 1
+        return self.clock
+
+    def send(self):
+        return self.step()
+
+    def receive(self, n):
+        self.clock = max(self.clock, n) + 1
+        return self.clock
+
+def order(events):
+    return sorted(events)
+[hint] Receiving is an event as well, so it also adds 1.
+
+=== task vector-clock
+title: Did they know of each other?
+strand: 10
+level: 2
+concept: vector-clock
+[brief]
+A vector clock is a dict `{machine: count}`. A missing machine counts as 0.
+
+- `merge(a, b)`: the larger count for each machine.
+- `compare(a, b)`: `"before"`, `"after"`, `"equal"` or `"concurrent"`.
+- `resolve(versions)`: from a list of `(clock, value)`, remove every version that another one *supersedes*. Return the values that remain, in their original order. Two that are left are a real conflict, as in Dynamo's shopping cart.
+[starter]
+def merge(a, b):
+    return a
+
+def compare(a, b):
+    return "equal"
+
+def resolve(versions):
+    return [v for _, v in versions]
+[tests]
+check("merge", merge({"A": 2, "B": 1}, {"B": 3, "C": 1}), {"A": 2, "B": 3, "C": 1})
+check("before", compare({"A": 1}, {"A": 2, "B": 1}), "before")
+check("after", compare({"A": 2, "B": 1}, {"A": 2}), "after")
+check("concurrent", compare({"A": 2, "B": 1}, {"A": 1, "B": 2}), "concurrent")
+check("equal, though written differently", compare({"A": 1, "B": 0}, {"A": 1}), "equal")
+v = [({"X": 1}, "book"), ({"X": 2}, "book, pen"), ({"X": 1, "Y": 1}, "book, mug")]
+check("the superseded one goes, the conflict stays", resolve(v), ["book, pen", "book, mug"])
+v2 = v + [({"X": 3, "Y": 1}, "book, pen, mug")]
+check("a merged write settles it", resolve(v2), ["book, pen, mug"])
+[solution]
+def merge(a, b):
+    return {m: max(a.get(m, 0), b.get(m, 0)) for m in sorted(set(a) | set(b))}
+
+def compare(a, b):
+    machines = set(a) | set(b)
+    less = any(a.get(m, 0) < b.get(m, 0) for m in machines)
+    more = any(a.get(m, 0) > b.get(m, 0) for m in machines)
+    if less and more:
+        return "concurrent"
+    if less:
+        return "before"
+    if more:
+        return "after"
+    return "equal"
+
+def resolve(versions):
+    return [v for c, v in versions if not any(compare(c, other) == "before" for other, _ in versions)]
+[hint] Two questions suffice: is a behind somewhere? Is b behind somewhere?
+
+=== task quorum-read
+title: Read enough of them
+strand: 10
+level: 2
+concept: quorum
+[brief]
+`replicas` is a list of dicts `{key: (version, value)}`, or `None` for one that is down.
+
+- `write(replicas, key, version, value, w)`: write to every replica that is up. Return `True` if at least `w` did it.
+- `read(replicas, key, r)`: ask the **first** `r` that are up. If there are fewer than `r`, raise `RuntimeError`. Return the value with the highest version, or `None`.
+- **Read repair:** those among the asked that have an old version, or none, get the newest one.
+[starter]
+def write(replicas, key, version, value, w):
+    return True
+
+def read(replicas, key, r):
+    return replicas[0].get(key)
+[tests]
+rs = [{}, {}, {}]
+check("all up", write(rs, "x", 1, "old", 2), True)
+rs2 = [rs[0], None, rs[2]]
+check("one down, W = 2 still holds", write(rs2, "x", 2, "new", 2), True)
+check("replica 2 missed it", rs[1]["x"], (1, "old"))
+check("R = 2 finds the new one", read([rs[1], rs[2], rs[0]], "x", 2), "new")
+check("and repairs the old one", rs[1]["x"], (2, "new"))
+def attempt(f):
+    try:
+        return f()
+    except RuntimeError:
+        return "refused"
+check("too few to write", write([None, None, {}], "x", 3, "z", 2), False)
+check("too few to read", attempt(lambda: read([None, None, rs[0]], "x", 2)), "refused")
+check("unknown key", read(rs, "nope", 2), None)
+lone = {}
+check("a replica without the key is repaired as well", (read([lone, rs[0]], "x", 2), lone.get("x")), ("new", (2, "new")))
+[solution]
+def write(replicas, key, version, value, w):
+    done = 0
+    for r in replicas:
+        if r is not None:
+            if key not in r or r[key][0] < version:
+                r[key] = (version, value)
+            done += 1
+    return done >= w
+
+def read(replicas, key, r):
+    asked = [x for x in replicas if x is not None][:r]
+    if len(asked) < r:
+        raise RuntimeError("not enough replicas")
+    found = [x[key] for x in asked if key in x]
+    if not found:
+        return None
+    newest = max(found, key=lambda p: p[0])
+    for x in asked:
+        if key not in x or x[key][0] < newest[0]:
+            x[key] = newest
+    return newest[1]
+[hint] A failed write may still have reached one replica. That is not a bug in your code, it is how such systems are. “False” means “not promised”, not “did not happen”.
+
+=== task raft-vote
+title: Who gets my vote?
+strand: 10
+level: 2
+concept: raft
+[brief]
+Write how a Raft machine answers a request for its vote.
+
+The machine has `term`, `voted_for` (or `None`) and `log`, a list of terms, one for each entry. The request has `term`, `candidate`, `last_index` (length of the candidate's log) and `last_term` (term of its last entry, 0 if empty).
+
+- A request with an older term is refused.
+- A newer term: adopt it, and forget the vote from the old one.
+- Vote only once per term. The same candidate may ask again.
+- Vote only if the candidate's log is **at least as up to date**: a higher last term, or the same one and at least as long.
+[starter]
+class Machine:
+    def __init__(self, term=0, voted_for=None, log=None):
+        self.term = term
+        self.voted_for = voted_for
+        self.log = log or []
+
+    def request_vote(self, term, candidate, last_index, last_term):
+        return True
+[tests]
+m = Machine(term=3)
+check("first come, first served", m.request_vote(4, "A", 0, 0), True)
+check("the term is adopted", (m.term, m.voted_for), (4, "A"))
+check("one vote per term", m.request_vote(4, "B", 0, 0), False)
+check("the answer was lost and A asks again", m.request_vote(4, "A", 0, 0), True)
+check("a new term, a new vote", m.request_vote(5, "B", 0, 0), True)
+check("an old term is refused", m.request_vote(4, "C", 9, 9), False)
+n = Machine(term=5, log=[1, 1, 4])
+check("longer, but older", n.request_vote(6, "A", 7, 3), False)
+check("refused, and yet the term moved on", (n.term, n.voted_for), (6, None))
+check("shorter, but newer", n.request_vote(6, "B", 2, 5), True)
+k = Machine(term=1, log=[1, 1, 1])
+check("same term, too short", k.request_vote(2, "A", 2, 1), False)
+check("same term, same length", k.request_vote(2, "B", 3, 1), True)
+[solution]
+class Machine:
+    def __init__(self, term=0, voted_for=None, log=None):
+        self.term = term
+        self.voted_for = voted_for
+        self.log = log or []
+
+    def request_vote(self, term, candidate, last_index, last_term):
+        if term < self.term:
+            return False
+        if term > self.term:
+            self.term = term
+            self.voted_for = None
+        mine = (self.log[-1] if self.log else 0, len(self.log))
+        if (last_term, last_index) < mine:
+            return False
+        if self.voted_for not in (None, candidate):
+            return False
+        self.voted_for = candidate
+        return True
+[hint] Comparing “up to date” is a comparison of tuples: `(last term, length)`.
+[hint] Real machines must write `term` and `voted_for` to disk *before* they answer. Otherwise one that restarts can vote twice.
+
+=== task raft-commit
+title: When is it safe?
+strand: 10
+level: 3
+concept: raft
+[brief]
+Two halves of Raft's replication.
+
+`append(log, prev_index, prev_term, entries)` is the follower. `log` and `entries` are lists of `(term, value)`. If the entry at `prev_index` (counting from 1; 0 means the beginning) is missing or has another term, return `(False, log)`. Otherwise put `entries` behind it. If an existing entry **conflicts**, delete it and everything after it. If not, delete nothing: the message may be old and repeated.
+
+`commit_index(log, term, match, commit)` is the leader. `match` gives, for **every** machine including the leader, how much of the log it has. Return the highest index stored on a majority whose entry is from the leader's **own** `term`, otherwise the old `commit`.
+[starter]
+def append(log, prev_index, prev_term, entries):
+    return True, log[:prev_index] + entries
+
+def commit_index(log, term, match, commit):
+    return commit
+[tests]
+a, b, c, d = (1, "a"), (1, "b"), (2, "c"), (3, "d")
+check("the first entries", append([], 0, 0, [a, b]), (True, [a, b]))
+check("continues", append([a, b], 2, 1, [c]), (True, [a, b, c]))
+check("a gap", append([a], 2, 1, [c]), (False, [a]))
+check("the entry before has another term", append([a, c], 2, 1, [d]), (False, [a, c]))
+check("a conflict is overwritten to the end", append([a, c, (2, "x")], 1, 1, [d]), (True, [a, d]))
+check("an old, repeated message shortens nothing", append([a, b, c], 0, 0, [a, b]), (True, [a, b, c]))
+log = [a, b, c, d]
+check("on a majority", commit_index(log, 3, [4, 4, 4, 1, 0], 0), 4)
+check("not yet", commit_index(log, 3, [4, 4, 2, 1, 0], 0), 0)
+check("an older term does not count by itself", commit_index([a, b, c], 3, [3, 3, 3, 0, 0], 1), 1)
+check("but comes along with a new one", commit_index(log, 3, [4, 4, 4, 4, 4], 2), 4)
+check("never backwards", commit_index(log, 3, [4, 1, 1], 3), 3)
+[solution]
+def append(log, prev_index, prev_term, entries):
+    if prev_index > len(log) or (prev_index > 0 and log[prev_index - 1][0] != prev_term):
+        return False, log
+    log = log[:]
+    for i, e in enumerate(entries):
+        at = prev_index + i
+        if at < len(log) and log[at][0] != e[0]:
+            log = log[:at]
+        if at >= len(log):
+            log.append(e)
+    return True, log
+
+def commit_index(log, term, match, commit):
+    for n in range(len(log), commit, -1):
+        on = sum(1 for m in match if m >= n)
+        if on * 2 > len(match) and log[n - 1][0] == term:
+            return n
+    return commit
+[hint] Entries are the same if index and term are the same. Raft guarantees it.
+[hint] Why only the leader's own term? Figure 8 of the paper shows an old entry on a majority that is overwritten later.
+
+=== task fencing
+title: Refuse the sleeper
+strand: 10
+level: 2
+concept: lease
+[brief]
+`Locks.acquire(name, owner, now)` returns a **token**, or `None` if someone else still has the lock. A lease lasts `ttl` seconds. Each successful acquisition gets a larger token than any before it. If the holder asks again before it expires, extend the lease and return the same token.
+
+`Storage.write(token, value)` stores the value and returns `True`, unless it has already seen a **larger** token. Then it returns `False` and changes nothing.
+[starter]
+class Locks:
+    def __init__(self, ttl):
+        self.ttl = ttl
+
+    def acquire(self, name, owner, now):
+        return 1
+
+class Storage:
+    def __init__(self):
+        self.value = None
+
+    def write(self, token, value):
+        self.value = value
+        return True
+[tests]
+locks, disk = Locks(30), Storage()
+t1 = locks.acquire("report", "w1", 0)
+check("w1 has it", t1 is not None, True)
+check("w2 must wait", locks.acquire("report", "w2", 10), None)
+check("w1 writes", disk.write(t1, "by w1"), True)
+t2 = locks.acquire("report", "w2", 31)
+check("expired, so w2 gets it, with a larger token", t2 is not None and t2 > t1, True)
+check("w2 writes", disk.write(t2, "by w2"), True)
+check("w1 wakes up and is refused", (disk.write(t1, "OLD"), disk.value), (False, "by w2"))
+check("the same token may write again", disk.write(t2, "by w2 again"), True)
+check("extending keeps the token", locks.acquire("report", "w2", 50), t2)
+check("and moves the end", locks.acquire("report", "w1", 75), None)
+check("another lock is independent", locks.acquire("mail", "w1", 75) is not None, True)
+[solution]
+class Locks:
+    def __init__(self, ttl):
+        self.ttl = ttl
+        self.held = {}
+        self.last = 0
+
+    def acquire(self, name, owner, now):
+        token, holder, until = self.held.get(name, (0, None, -1))
+        if now < until:
+            if holder != owner:
+                return None
+        else:
+            self.last += 1
+            token = self.last
+        self.held[name] = (token, owner, now + self.ttl)
+        return token
+
+class Storage:
+    def __init__(self):
+        self.value = None
+        self.highest = 0
+
+    def write(self, token, value):
+        if token < self.highest:
+            return False
+        self.highest = token
+        self.value = value
+        return True
+[hint] The storage needs to remember only one number.
+
+=== task gcounter
+title: Likes from three planes
+strand: 10
+level: 2
+concept: crdt
+[brief]
+Build a counter that can go up and down, and whose copies can be edited apart and merged in any order.
+
+A copy knows its `name`. `add(n)` with n > 0 raises, `add(-n)` lowers. `value()` is the total. `merge(other)` takes in what the other copy knows.
+
+Merging must not depend on the order, and merging twice must change nothing. A single number cannot do that. Keep two dicts: what each copy has *added*, and what each has *taken away*. Both only ever grow.
+[starter]
+class Counter:
+    def __init__(self, name):
+        self.name = name
+        self.total = 0
+
+    def add(self, n):
+        self.total += n
+
+    def value(self):
+        return self.total
+
+    def merge(self, other):
+        self.total += other.total
+[tests]
+a, b, c = Counter("a"), Counter("b"), Counter("c")
+a.add(3); b.add(4); c.add(5); a.add(-1)
+check("each on its own", (a.value(), b.value(), c.value()), (2, 4, 5))
+a.merge(b)
+check("merged", a.value(), 6)
+a.merge(b); a.merge(b)
+check("merging again changes nothing", a.value(), 6)
+b.merge(c); b.merge(a); c.merge(a); c.merge(b); a.merge(c)
+check("everyone agrees, whatever the order", (a.value(), b.value(), c.value()), (11, 11, 11))
+b.add(-10)
+c.merge(b); a.merge(c)
+check("news travels through others", a.value(), 1)
+a.merge(a)
+check("merging with itself", a.value(), 1)
+[solution]
+class Counter:
+    def __init__(self, name):
+        self.name = name
+        self.up = {}
+        self.down = {}
+
+    def add(self, n):
+        side = self.up if n > 0 else self.down
+        side[self.name] = side.get(self.name, 0) + abs(n)
+
+    def value(self):
+        return sum(self.up.values()) - sum(self.down.values())
+
+    def merge(self, other):
+        for mine, theirs in ((self.up, other.up), (self.down, other.down)):
+            for who, n in list(theirs.items()):
+                mine[who] = max(mine.get(who, 0), n)
+[hint] For each copy's own entry, the larger number is always the newer one, because it only grows.
+[hint] That is why lowering needs a dict of its own.
+
+=== task hash-ring
+title: Keys on a circle
+strand: 11
+level: 2
+concept: consistent-hashing
+[brief]
+Build a consistent-hash ring. Each server gets `points` places on it, at `hash64(f"{name}#{i}")` for i from 0. A key belongs to the first point at or after `hash64(key)`. Past the last one, begin again at the first.
+
+`replicas(key, n)`: the first `n` *different* servers from there on. That is how Dynamo and Cassandra choose where copies go.
+[starter]
+import bisect
+
+class Ring:
+    def __init__(self, points):
+        self.points = points
+        self.servers = []
+
+    def add(self, name):
+        self.servers.append(name)
+
+    def remove(self, name):
+        self.servers.remove(name)
+
+    def owner(self, key):
+        return self.servers[hash64(key) % len(self.servers)]
+
+    def replicas(self, key, n):
+        return [self.owner(key)]
+[tests]
+r = Ring(100)
+for s in "ABCD":
+    r.add(s)
+keys = [f"key{i}" for i in range(2000)]
+before = {k: r.owner(k) for k in keys}
+load = [list(before.values()).count(s) for s in "ABCD"]
+check("fairly even", max(load) < 1.6 * min(load), True)
+r.add("E")
+moved = [k for k in keys if r.owner(k) != before[k]]
+check("about a fifth moves", 200 < len(moved) < 600, True)
+check("and only to the new one", {r.owner(k) for k in moved}, {"E"})
+r.remove("E")
+check("back as before", all(r.owner(k) == before[k] for k in keys), True)
+reps = r.replicas("key1", 3)
+check("three different servers, the owner first", (len(set(reps)), reps[0]), (3, before["key1"]))
+r.remove(reps[0])
+check("if the owner dies, the second takes over", r.owner("key1"), reps[1])
+check("no more than there are", len(r.replicas("key1", 9)), 3)
+[solution]
+import bisect
+
+class Ring:
+    def __init__(self, points):
+        self.points = points
+        self.ring = []
+
+    def add(self, name):
+        for i in range(self.points):
+            self.ring.append((hash64(f"{name}#{i}"), name))
+        self.ring.sort()
+
+    def remove(self, name):
+        self.ring = [p for p in self.ring if p[1] != name]
+
+    def replicas(self, key, n):
+        start = bisect.bisect_left(self.ring, (hash64(key), ""))
+        out = []
+        for i in range(len(self.ring)):
+            name = self.ring[(start + i) % len(self.ring)][1]
+            if name not in out:
+                out.append(name)
+                if len(out) == n:
+                    break
+        return out
+
+    def owner(self, key):
+        return self.replicas(key, 1)[0]
+[hint] Keep a sorted list of `(place, server)`.
+[hint] `bisect.bisect_left(ring, (hash, ""))` finds the first point at or after the hash. `% len(ring)` closes the circle.
+
+=== task saga-runner
+title: Do, and undo
+strand: 11
+level: 3
+concept: saga
+[brief]
+`steps` is a list of `(name, do, undo)`. Write `run(steps, log)`, which carries them out in order and returns `"done"`, or `"undone"` if a step raised an error and all that came before were undone, **last first**.
+
+The program can crash between any two actions (the tests raise `Crash`, which you must *not* catch). Afterwards `run` is called again with the same `log`, a list to which you append and which survives. It must finish the job. A step that was running at the time of the crash may be carried out twice, because each is idempotent. A step the log records as finished must not be.
+[starter]
+class Crash(BaseException):
+    pass
+
+def run(steps, log):
+    for name, do, undo in steps:
+        do()
+    return "done"
+[tests]
+def make(fail=None, crash_at=None):
+    did, left = [], [crash_at]
+    def act(what):
+        def f():
+            did.append(what)
+            if left[0] == what:
+                left[0] = None
+                raise Crash()
+            if what == fail:
+                raise ValueError(what)
+        return f
+    return [(n, act(n), act("-" + n)) for n in ("flight", "hotel", "card")], did
+def until_finished(steps, log):
+    for _ in range(5):
+        try:
+            return run(steps, log)
+        except Crash:
+            pass
+    return "never"
+s, did = make()
+check("all goes well", (run(s, []), did), ("done", ["flight", "hotel", "card"]))
+s, did = make(fail="card")
+check("undone, last first", (run(s, []), did), ("undone", ["flight", "hotel", "card", "-hotel", "-flight"]))
+s, did = make(fail="flight")
+check("nothing to undo", (run(s, []), did), ("undone", ["flight"]))
+s, did = make(crash_at="hotel")
+check("crash going forward", (until_finished(s, []), did), ("done", ["flight", "hotel", "hotel", "card"]))
+s, did = make(fail="card", crash_at="-hotel")
+check("crash while undoing", (until_finished(s, []), did), ("undone", ["flight", "hotel", "card", "-hotel", "-hotel", "-flight"]))
+s, did = make()
+log = []
+run(s, log)
+check("called again after it was finished", (run(s, log), len(did)), ("done", 3))
+[solution]
+class Crash(BaseException):
+    pass
+
+def run(steps, log):
+    if ("failed",) not in log:
+        for name, do, undo in steps:
+            if ("did", name) in log:
+                continue
+            try:
+                do()
+            except Exception:
+                log.append(("failed",))
+                break
+            log.append(("did", name))
+        else:
+            return "done"
+    for name, do, undo in reversed(steps):
+        if ("did", name) in log and ("undid", name) not in log:
+            undo()
+            log.append(("undid", name))
+    return "undone"
+[hint] Write to the log *after* each action has succeeded. On the way in, skip what the log says is finished.
+[hint] That it failed must be in the log as well. Otherwise a restart begins to go forward again.
+[hint] `except Exception` does not catch `Crash`, since that is a `BaseException`.
+
+=== task snowflake
+title: Ids that sort by time
+strand: 11
+level: 2
+concept: unique-ids
+[brief]
+Build an id generator in the manner of Twitter's Snowflake: 41 bits of milliseconds since `EPOCH`, 10 bits for the machine, 12 bits to count within the same millisecond.
+
+`next_id(now)`: `now` is in milliseconds. If all 4,096 numbers of a millisecond are used up, move on to the next millisecond by yourself. If the clock has gone **backwards**, go on with the last time you used, so that ids never repeat and always grow.
+
+`parse(id)` returns `(milliseconds, machine, count)`.
+[starter]
+EPOCH = 1288834974657
+
+class Ids:
+    def __init__(self, machine):
+        self.machine = machine
+
+    def next_id(self, now):
+        return now
+
+def parse(id):
+    return (0, 0, 0)
+[tests]
+T = EPOCH + 1000
+g = Ids(5)
+a = g.next_id(T)
+check("parts", parse(a), (T, 5, 0))
+check("counts within a millisecond", parse(g.next_id(T)), (T, 5, 1))
+check("starts again in the next", parse(g.next_id(T + 1)), (T + 1, 5, 0))
+back = g.next_id(T - 50)
+check("the clock went back: go on", parse(back), (T + 1, 5, 1))
+check("another machine, another id", Ids(6).next_id(T) != Ids(5).next_id(T), True)
+h = Ids(1)
+ids = [h.next_id(T) for _ in range(5000)]
+check("all different, always growing", ids == sorted(set(ids)), True)
+check("moved on when the millisecond was full", parse(ids[-1])[0], T + 1)
+check("fits into 63 bits", ids[-1] < 2 ** 63, True)
+[solution]
+EPOCH = 1288834974657
+
+class Ids:
+    def __init__(self, machine):
+        self.machine = machine
+        self.last = -1
+        self.count = 0
+
+    def next_id(self, now):
+        if now > self.last:
+            self.last = now
+            self.count = 0
+        else:
+            self.count += 1
+            if self.count == 4096:
+                self.last += 1
+                self.count = 0
+        return (self.last - EPOCH) << 22 | self.machine << 12 | self.count
+
+def parse(id):
+    return ((id >> 22) + EPOCH, id >> 12 & 1023, id & 4095)
+[hint] `<<` moves bits to the left, `|` puts the parts together, `&` cuts them out again.
+[hint] 12 bits for the count and 10 for the machine: the time moves 22 to the left.
+
+=== task geohash
+title: A place becomes a key
+strand: 11
+level: 3
+concept: spatial-index
+[brief]
+Write `cell(lat, lon, size)`: the grid cell of a position, as `(row, column)`. Cells are `size` degrees wide, counted from -90 and -180.
+
+Then `nearby(drivers, lat, lon, km)`: `drivers` is `{name: (lat, lon)}`. Return the names within `km` kilometres, nearest first. Put the drivers into cells of 0.05 degrees, look only into those cells that can matter, and then calculate exactly with `distance`, which is given.
+
+At 60° north, a degree of longitude is only half as wide as one of latitude. Do not leave anyone out.
+[starter]
+import math
+
+def distance(a, b):
+    p, q = math.radians(a[0]), math.radians(b[0])
+    h = math.sin((q - p) / 2) ** 2 + math.cos(p) * math.cos(q) * math.sin(math.radians(b[1] - a[1]) / 2) ** 2
+    return 6371 * 2 * math.asin(math.sqrt(h))
+
+def cell(lat, lon, size):
+    return (0, 0)
+
+def nearby(drivers, lat, lon, km):
+    return []
+[tests]
+check("a cell", cell(59.91, 10.75, 0.05), (2998, 3815))
+check("in the south-west corner of the world", cell(-90, -180, 0.05), (0, 0))
+oslo = (59.9100, 10.7500)
+d = {"next door": (59.9105, 10.7510), "over the border": (59.9001, 10.7499), "a bit east": (59.9100, 10.8200), "too far": (59.9500, 10.7500), "Bergen": (60.39, 5.32)}
+check("nearest first", nearby(d, 59.91, 10.75, 2), ["next door", "over the border"])
+check("wider", nearby(d, 59.91, 10.75, 4), ["next door", "over the border", "a bit east"])
+check("nobody", nearby({"Bergen": (60.39, 5.32)}, 59.91, 10.75, 5), [])
+import random
+random.seed(3)
+many = {f"d{i}": (59.91 + random.uniform(-.2, .2), 10.75 + random.uniform(-.4, .4)) for i in range(400)}
+truth = sorted((n for n in many if distance(oslo, many[n]) <= 6), key=lambda n: distance(oslo, many[n]))
+check("the same as looking at everyone", nearby(many, 59.91, 10.75, 6), truth)
+[solution]
+import math
+
+def distance(a, b):
+    p, q = math.radians(a[0]), math.radians(b[0])
+    h = math.sin((q - p) / 2) ** 2 + math.cos(p) * math.cos(q) * math.sin(math.radians(b[1] - a[1]) / 2) ** 2
+    return 6371 * 2 * math.asin(math.sqrt(h))
+
+def cell(lat, lon, size):
+    return (int((lat + 90) / size + 1e-9), int((lon + 180) / size + 1e-9))
+
+def nearby(drivers, lat, lon, km):
+    size = 0.05
+    cells = {}
+    for name, (a, o) in drivers.items():
+        cells.setdefault(cell(a, o, size), []).append(name)
+    dlat = km / 111.0
+    dlon = km / (111.0 * max(0.01, math.cos(math.radians(abs(lat) + dlat))))
+    r0, c0 = cell(lat - dlat, lon - dlon, size)
+    r1, c1 = cell(lat + dlat, lon + dlon, size)
+    found = []
+    for r in range(r0, r1 + 1):
+        for c in range(c0, c1 + 1):
+            for name in cells.get((r, c), []):
+                d = distance((lat, lon), drivers[name])
+                if d <= km:
+                    found.append((d, name))
+    return [name for _, name in sorted(found)]
+[hint] One degree of latitude is about 111 km. One of longitude is 111 km × cos(latitude).
+[hint] Take the cell of the south-west corner of your search area and that of the north-east corner. Everything in between may matter.
+
+=== task hyperloglog
+title: Count a crowd in a few hundred bytes
+strand: 8
+level: 3
+concept: sketches
+[brief]
+Build a small HyperLogLog with `2^b` registers.
+
+For each item: `h = hash64(item)`, a 64-bit number. Its top `b` bits choose the register. In the remaining `64 - b` bits, count the zeros from the left, plus 1. The register keeps the **largest** number it has seen.
+
+`count()`: `alpha × m² / Σ 2^(-register)`, with `alpha = 0.7213 / (1 + 1.079 / m)`. If the result is at most `2.5 m` and some registers are still 0, use `m × ln(m / zeros)` instead.
+
+`merge(other)`: the larger one for each register.
+[starter]
+import math
+
+class HLL:
+    def __init__(self, b=8):
+        self.b = b
+        self.reg = [0] * (2 ** b)
+
+    def add(self, item):
+        pass
+
+    def count(self):
+        return 0
+
+    def merge(self, other):
+        pass
+[tests]
+def near(got, want, tol):
+    return abs(got - want) <= want * tol
+h = HLL()
+for i in range(20000):
+    h.add(f"user{i}")
+check("20,000 people, within 15%", near(h.count(), 20000, .15), True)
+c = h.count()
+for i in range(5000):
+    h.add(f"user{i}")
+check("seeing them again changes nothing", h.count(), c)
+s = HLL()
+for i in range(50):
+    s.add(f"x{i}")
+check("small crowds too, within 10%", near(s.count(), 50, .1), True)
+check("empty", round(HLL().count()), 0)
+a, b = HLL(), HLL()
+for i in range(8000):
+    a.add(f"user{i}")
+for i in range(4000, 12000):
+    b.add(f"user{i}")
+a.merge(b)
+check("merged, the overlap counts once", near(a.count(), 12000, .15), True)
+check("256 small numbers, whatever the crowd", (len(h.reg), max(h.reg) < 64), (256, True))
+[solution]
+import math
+
+class HLL:
+    def __init__(self, b=8):
+        self.b = b
+        self.reg = [0] * (2 ** b)
+
+    def add(self, item):
+        h = hash64(item)
+        rest = 64 - self.b
+        i = h >> rest
+        tail = h & ((1 << rest) - 1)
+        rank = rest - tail.bit_length() + 1
+        self.reg[i] = max(self.reg[i], rank)
+
+    def count(self):
+        m = len(self.reg)
+        alpha = 0.7213 / (1 + 1.079 / m)
+        e = alpha * m * m / sum(2.0 ** -r for r in self.reg)
+        zeros = self.reg.count(0)
+        if e <= 2.5 * m and zeros:
+            return m * math.log(m / zeros)
+        return e
+
+    def merge(self, other):
+        self.reg = [max(x, y) for x, y in zip(self.reg, other.reg)]
+[hint] `h >> (64 - b)` gives the top bits. `h & ((1 << (64 - b)) - 1)` gives the rest.
+[hint] Zeros from the left: `(64 - b) - rest.bit_length()`.
+
+=== task burn-rate
+title: Page, ticket or sleep
+strand: 12
+level: 2
+concept: error-budget
+[brief]
+Write `burn(errors, total, objective)`: how many times faster than allowed the budget is being used. With an objective of 0.999, an error rate of 0.1% is a burn rate of 1. No traffic is no burn.
+
+Then `decide(windows, objective)`. `windows` maps `"5m"`, `"30m"`, `"1h"`, `"6h"`, `"3d"` to `(errors, total)`. Following the SRE workbook:
+
+- `"page"` if 1h **and** 5m are above 14.4, or 6h **and** 30m are above 6;
+- `"ticket"` if 3d **and** 6h are above 1;
+- otherwise `"ok"`.
+[starter]
+def burn(errors, total, objective):
+    return errors / total
+
+def decide(windows, objective):
+    return "ok"
+[tests]
+check("exactly on budget", round(burn(1, 1000, 0.999), 6), 1)
+check("twenty times", round(burn(20, 1000, 0.999), 6), 20)
+check("a stricter objective burns faster", round(burn(1, 1000, 0.9999), 6), 10)
+check("silence", burn(0, 0, 0.999), 0)
+def w(m5, m30, h1, h6, d3):
+    return {k: (int(v * 1000), 1000000) for k, v in zip(("5m", "30m", "1h", "6h", "3d"), (m5, m30, h1, h6, d3))}
+check("all quiet", decide(w(.5, .5, .5, .5, .5), 0.999), "ok")
+check("a fire", decide(w(30, 25, 20, 4, 1), 0.999), "page")
+check("it was a fire, and it is out", decide(w(0, 10, 20, 4, .9), 0.999), "ok")
+check("a slow fire", decide(w(7, 7, 7, 7, 1), 0.999), "page")
+check("a leak", decide(w(2, 2, 2, 2, 1.5), 0.999), "ticket")
+check("a leak that has stopped", decide(w(0, 0, 0, .1, 1.5), 0.999), "ok")
+[solution]
+def burn(errors, total, objective):
+    if total == 0:
+        return 0
+    return errors / total / (1 - objective)
+
+def decide(windows, objective):
+    b = {k: burn(e, t, objective) for k, (e, t) in windows.items()}
+    if b["1h"] > 14.4 and b["5m"] > 14.4 or b["6h"] > 6 and b["30m"] > 6:
+        return "page"
+    if b["3d"] > 1 and b["6h"] > 1:
+        return "ticket"
+    return "ok"
+[hint] The budget is `1 - objective`.
+
+=== task batcher
+title: Fill the empty seats
+strand: 12
+level: 3
+concept: continuous-batching
+[brief]
+A GPU serves up to `seats` requests at once and produces one token for each of them per step. `requests` is a list of `(arrival, tokens)`, sorted by arrival. A request can start in step `s` if `arrival <= s` and a seat is free. It occupies its seat for `tokens` steps.
+
+`static(requests, seats)`: a batch starts when the previous one is **completely** finished. It takes those who are waiting, up to `seats`. If nobody is waiting, it starts when the next one arrives.
+
+`continuous(requests, seats)`: a free seat is taken at the start of any step, first come first served.
+
+Both return the step at which each request has finished, in the order given. A request with 3 tokens that starts in step 0 finishes at 3.
+[starter]
+def static(requests, seats):
+    return [a + t for a, t in requests]
+
+def continuous(requests, seats):
+    return [a + t for a, t in requests]
+[tests]
+r = [(0, 2), (0, 9), (0, 3), (0, 1)]
+check("static: the short wait for the long", static(r, 2), [2, 9, 12, 10])
+check("continuous: seats are filled at once", continuous(r, 2), [2, 9, 5, 6])
+late = [(0, 4), (1, 4)]
+check("static: just missed it", static(late, 2), [4, 8])
+check("continuous: gets on board", continuous(late, 2), [4, 5])
+gap = [(0, 1), (10, 2)]
+check("idle in between", (static(gap, 4), continuous(gap, 4)), ([1, 12], [1, 12]))
+many = [(i // 3, 3 + i * 7 % 20) for i in range(40)]
+s, c = static(many, 4), continuous(many, 4)
+check("the last one is done sooner", max(c) < max(s), True)
+check("and the average is far lower", sum(c) < .8 * sum(s), True)
+[solution]
+import heapq
+
+def static(requests, seats):
+    done = []
+    now = i = 0
+    while i < len(requests):
+        now = max(now, requests[i][0])
+        batch = []
+        while i < len(requests) and len(batch) < seats and requests[i][0] <= now:
+            batch.append(requests[i][1])
+            i += 1
+        done += [now + t for t in batch]
+        now += max(batch)
+    return done
+
+def continuous(requests, seats):
+    free = [0] * seats
+    done = []
+    for arrival, tokens in requests:
+        start = max(arrival, heapq.heappop(free))
+        heapq.heappush(free, start + tokens)
+        done.append(start + tokens)
+    return done
+[hint] Continuous batching is a queue in front of `seats` servers. You may have written that already.
+[hint] Static: the next batch starts when the *longest* of the last one is done.
+
+=== task mapreduce
+title: Two functions and a shuffle
+strand: 11
+level: 2
+concept: sharding
+[brief]
+Write the core of MapReduce. `run(inputs, mapper, reducer, parts)`:
+
+1. **Map**: call `mapper(item)` for each input. It returns pairs `(key, value)`.
+2. **Shuffle**: each pair goes to partition `hash64(str(key)) % parts`.
+3. **Reduce**: in each partition, take the keys in sorted order and call `reducer(key, values)`.
+
+Return a list with one list of `(key, result)` for each partition.
+
+Then use it: `count_words(texts, parts)` returns `{word: count}`.
+[starter]
+def run(inputs, mapper, reducer, parts):
+    return [[] for _ in range(parts)]
+
+def count_words(texts, parts):
+    return {}
+[tests]
+texts = ["the cat sat", "the dog sat", "the end"]
+check("word count", count_words(texts, 3), {"the": 3, "sat": 2, "cat": 1, "dog": 1, "end": 1})
+out = run(texts, lambda t: [(w, 1) for w in t.split()], lambda k, v: sum(v), 3)
+check("one list per partition", len(out), 3)
+check("sorted inside each", all([k for k, _ in p] == sorted(k for k, _ in p) for p in out), True)
+check("each key in exactly one", sorted(k for p in out for k, _ in p), ["cat", "dog", "end", "sat", "the"])
+check("the number of partitions does not matter", count_words(texts, 1), count_words(texts, 7))
+links = [("a", "x"), ("b", "x"), ("a", "y")]
+back = run(links, lambda l: [(l[1], l[0])], lambda k, v: sorted(v), 2)
+check("turning a web graph round", dict(kv for p in back for kv in p), {"x": ["a", "b"], "y": ["a"]})
+[solution]
+def run(inputs, mapper, reducer, parts):
+    shuffled = [{} for _ in range(parts)]
+    for item in inputs:
+        for key, value in mapper(item):
+            shuffled[hash64(str(key)) % parts].setdefault(key, []).append(value)
+    return [[(k, reducer(k, p[k])) for k in sorted(p)] for p in shuffled]
+
+def count_words(texts, parts):
+    out = run(texts, lambda t: [(w, 1) for w in t.split()], lambda k, v: sum(v), parts)
+    return dict(kv for p in out for kv in p)
+[hint] A dict of lists for each partition is all the shuffling you need on one machine.
+[hint] On a thousand machines, the shuffle is the expensive part. A *combiner* would add up the ones before sending them.
+
+=== task gorilla
+title: Sixteen bytes become one
+strand: 12
+level: 3
+concept: observability
+[brief]
+Monitoring data is dull: a point every 60 seconds, and most values unchanged. Facebook's Gorilla exploits that. Calculate how many **bits** a series takes.
+
+`time_bits(times)`: the first time costs 64 bits. The second stores its distance to the first, in 14 bits. From the third on, take the *difference of the distances*, `D = (t[n] - t[n-1]) - (t[n-1] - t[n-2])`: `D = 0` costs 1 bit; -63 to 64 costs 9; -255 to 256 costs 12; -2047 to 2048 costs 16; otherwise 36.
+
+`value_bits(values)`: here a simplified form for whole numbers. The first costs 64. After that, XOR with the previous one: 0 costs 1 bit; otherwise 13 bits plus the number of bits between the highest and the lowest set bit of the XOR, both included.
+[starter]
+def time_bits(times):
+    return 64 * len(times)
+
+def value_bits(values):
+    return 64 * len(values)
+[tests]
+regular = list(range(1000, 1000 + 60 * 100, 60))
+check("one point", time_bits([1000]), 64)
+check("the first two", time_bits([1000, 1060]), 78)
+check("regular: one bit each", time_bits(regular), 78 + 98)
+check("a second late, then on time again", time_bits([0, 60, 121, 180]), 78 + 9 + 9)
+check("larger gaps", time_bits([0, 60, 320, 380]), 78 + 12 + 12)
+check("a break of an hour", time_bits([0, 60, 3720]), 78 + 36)
+check("unchanged values", value_bits([7] * 101), 64 + 100)
+check("a small change", value_bits([12, 13]), 64 + 13 + 1)
+check("bits in between count", value_bits([0, 40]), 64 + 13 + 3)
+b = (time_bits(regular) + value_bits([42] * 90 + [43] * 10)) / 100 / 8
+check("far less than 16 bytes a point", b < 1, True)
+[solution]
+def time_bits(times):
+    bits = 64 if times else 0
+    if len(times) > 1:
+        bits += 14
+    for i in range(2, len(times)):
+        d = (times[i] - times[i - 1]) - (times[i - 1] - times[i - 2])
+        if d == 0:
+            bits += 1
+        elif -63 <= d <= 64:
+            bits += 9
+        elif -255 <= d <= 256:
+            bits += 12
+        elif -2047 <= d <= 2048:
+            bits += 16
+        else:
+            bits += 36
+    return bits
+
+def value_bits(values):
+    bits = 64 if values else 0
+    for a, b in zip(values, values[1:]):
+        x = a ^ b
+        if x == 0:
+            bits += 1
+        else:
+            low = (x & -x).bit_length()
+            bits += 13 + x.bit_length() - low + 1
+    return bits
+[hint] `x & -x` leaves only the lowest set bit.
+[hint] The paper's result on Facebook's data was 1.37 bytes for each point, instead of 16.
+
+=== task maglev
+title: A table almost without gaps
+strand: 11
+level: 3
+concept: consistent-hashing
+[brief]
+Google's Maglev gives each server its own order of preference over the places of a table, and lets them take turns.
+
+For server `s` and a table of `size` places (a prime): `offset = hash64("o" + s) % size` and `skip = hash64("k" + s) % (size - 1) + 1`. Its *j*-th wish is `(offset + j × skip) % size`.
+
+Go round the servers in the order given. On its turn, each takes its next wish that is still free. Stop when the table is full. Return the list of names.
+[starter]
+def table(servers, size):
+    return [servers[i % len(servers)] for i in range(size)]
+[tests]
+t = table(["A", "B", "C"], 101)
+check("every place is taken", (len(t), None in t), (101, False))
+n = sorted(t.count(s) for s in "ABC")
+check("as even as it can be", n, [33, 34, 34])
+u = table(["A", "B", "C", "D"], 101)
+check("still even with a fourth", sorted(u.count(s) for s in "ABCD"), [25, 25, 25, 26])
+v = table(["A", "B"], 101)
+stay = sum(1 for x, y in zip(t, v) if x == y)
+check("without C, most of A and B stays", stay > 45, True)
+check("everyone calculates the same table", table(["A", "B", "C"], 101), t)
+[solution]
+def table(servers, size):
+    out = [None] * size
+    wish = {}
+    for s in servers:
+        wish[s] = (hash64("o" + s) % size, hash64("k" + s) % (size - 1) + 1)
+    nxt = {s: 0 for s in servers}
+    filled = 0
+    while True:
+        for s in servers:
+            offset, skip = wish[s]
+            while True:
+                at = (offset + nxt[s] * skip) % size
+                nxt[s] += 1
+                if out[at] is None:
+                    break
+            out[at] = s
+            filled += 1
+            if filled == size:
+                return out
+[hint] Because `size` is prime, each server's list of wishes visits every place exactly once.
+[hint] For each server, remember how far down its list it has come.
+
+=== task two-choices
+title: Two are enough
+strand: 2
+level: 2
+concept: load-balancing
+[brief]
+Three ways to spread requests. Each function gets `loads`, the list of requests in progress on every server, and `rnd(n)`, which gives a random whole number from 0 to n-1. Return the index of the server to use.
+
+- `anyone(loads, rnd)`: one random server.
+- `least(loads, rnd)`: the one with the fewest. For equal ones, the first.
+- `two(loads, rnd)`: draw two, which may be the same, and take the less busy one. For equal ones, the first drawn.
+[starter]
+def anyone(loads, rnd):
+    return 0
+
+def least(loads, rnd):
+    return 0
+
+def two(loads, rnd):
+    return 0
+[tests]
+import random
+check("least", least([3, 1, 4, 1], None), 1)
+draws = [2, 1]
+check("two: the less busy of the pair", two([0, 5, 9, 0], lambda n: draws.pop(0)), 1)
+draws = [3, 0]
+check("two: equal, so the first drawn", two([7, 0, 0, 7], lambda n: draws.pop(0)), 3)
+random.seed(2)
+rnd = lambda n: random.randrange(n)
+def worst(pick, servers=50, requests=5000):
+    loads = [0] * servers
+    for _ in range(requests):
+        loads[pick(loads, rnd)] += 1
+    return max(loads) - requests / servers
+a, t, l = worst(anyone), worst(two), worst(least)
+check("chance alone leaves someone far above the average", a > 12, True)
+check("two choices come close to perfect", t <= 5, True)
+check("perfect needs to know everyone", l, 0)
+[solution]
+def anyone(loads, rnd):
+    return rnd(len(loads))
+
+def least(loads, rnd):
+    return loads.index(min(loads))
+
+def two(loads, rnd):
+    a, b = rnd(len(loads)), rnd(len(loads))
+    return b if loads[b] < loads[a] else a
+[hint] Look at the last three tests. Two draws give nearly all of the benefit of asking everyone. That is why it is used where nobody has the full picture.
+
+=== task paxos
+title: One value, never two
+strand: 10
+level: 4
+concept: consensus
+[brief]
+Single-decree Paxos. Write both sides.
+
+**Acceptor.** `prepare(n)`: if `n` is higher than any it has *promised*, promise it and return `(True, accepted)`, where `accepted` is `(number, value)` or `None`. Otherwise `(False, None)`. `accept(n, value)`: accept unless it has promised a higher number. Return whether it did.
+
+**Proposer.** `propose(acceptors, n, value)`: ask all to prepare. Without a majority of promises, return `None`. If any of them had already accepted something, you must propose **the value with the highest number** instead of your own. Then ask all to accept. With a majority, return the chosen value, otherwise `None`.
+
+An acceptor that is `None` is down.
+[starter]
+class Acceptor:
+    def __init__(self):
+        self.promised = 0
+        self.accepted = None
+
+    def prepare(self, n):
+        return True, None
+
+    def accept(self, n, value):
+        self.accepted = (n, value)
+        return True
+
+def propose(acceptors, n, value):
+    return value
+[tests]
+a, b, c = Acceptor(), Acceptor(), Acceptor()
+check("chosen", propose([a, b, c], 1, "red"), "red")
+check("a later proposer must take it over", propose([a, b, c], 2, "blue"), "red")
+check("an old number has no chance", propose([a, b, c], 1, "green"), None)
+a, b, c = Acceptor(), Acceptor(), Acceptor()
+check("no majority, no decision", propose([a, None, None], 1, "red"), None)
+check("one down is fine", propose([a, b, None], 2, "red"), "red")
+check("the third learns it from the overlap", propose([None, b, c], 3, "blue"), "red")
+x = [Acceptor() for _ in range(3)]
+x[0].prepare(1); x[1].prepare(1)
+x[0].accept(1, "red")
+check("someone else gets in between", propose([x[1], x[2], None], 2, "blue"), "blue")
+check("the slow one is refused by the promise", x[1].accept(1, "red"), False)
+check("and red, once accepted by one, is not chosen", propose(x, 3, "green"), "blue")
+[solution]
+class Acceptor:
+    def __init__(self):
+        self.promised = 0
+        self.accepted = None
+
+    def prepare(self, n):
+        if n <= self.promised:
+            return False, None
+        self.promised = n
+        return True, self.accepted
+
+    def accept(self, n, value):
+        if n < self.promised:
+            return False
+        self.promised = n
+        self.accepted = (n, value)
+        return True
+
+def propose(acceptors, n, value):
+    majority = len(acceptors) // 2 + 1
+    up = [a for a in acceptors if a is not None]
+    answers = [a.prepare(n) for a in up]
+    promises = [acc for ok, acc in answers if ok]
+    if len(promises) < majority:
+        return None
+    earlier = [acc for acc in promises if acc is not None]
+    if earlier:
+        value = max(earlier, key=lambda p: p[0])[1]
+    votes = sum(1 for a in up if a.accept(n, value))
+    return value if votes >= majority else None
+[hint] The majority is counted over *all* acceptors, including those that are down.
+[hint] A proposer that finds an accepted value cannot know whether it was already chosen. So it plays safe and carries it on.
+
+=== task bug-tickets
+title: Debug: the last ticket, sold twice
+strand: 5
+level: 2
+concept: race-condition
+[brief]
+This shop sometimes sells more tickets than it has. Every test passes when people buy one after another. Find out why, and repair `buy`.
+
+`pay()` calls the bank and takes a while. **Other people buy during that time.** The tests simulate it by starting another purchase from inside `pay`.
+
+You may use:
+
+- `db.get(key)` and `db.set(key, value)`
+- `db.take(key, n)`: in **one** step, subtracts `n` if at least that much is there, and returns whether it did.
+- `db.give(key, n)`: puts it back.
+
+`buy` returns `"sold"`, `"sold out"` or `"not paid"`. If the payment fails, `pay()` returns `False`, and the ticket must be for sale again.
+[starter]
+def buy(db, pay):
+    left = db.get("tickets")
+    if left <= 0:
+        return "sold out"
+    if not pay():
+        return "not paid"
+    db.set("tickets", left - 1)
+    return "sold"
+[tests]
+class DB:
+    def __init__(self, n):
+        self.d = {"tickets": n}
+    def get(self, k):
+        return self.d.get(k)
+    def set(self, k, v):
+        self.d[k] = v
+    def take(self, k, n):
+        if self.d.get(k, 0) < n:
+            return False
+        self.d[k] -= n
+        return True
+    def give(self, k, n):
+        self.d[k] += n
+
+def race(n, people, pays=True):
+    db, results = DB(n), []
+    def customer(i):
+        def pay():
+            if i + 1 < people:
+                customer(i + 1)
+            return pays
+        results.append(buy(db, pay))
+    customer(0)
+    return sorted(results), db.get("tickets")
+check("one buyer, one ticket", race(1, 1), (["sold"], 0))
+check("two buyers, one ticket", race(1, 2), (["sold", "sold out"], 0))
+check("three buyers, five tickets, and the count is right", race(5, 3), (["sold"] * 3, 2))
+check("nobody pays, nothing is lost", race(2, 2, False), (["not paid", "not paid"], 2))
+check("none left", race(0, 1), (["sold out"], 0))
+[solution]
+def buy(db, pay):
+    if not db.take("tickets", 1):
+        return "sold out"
+    if not pay():
+        db.give("tickets", 1)
+        return "not paid"
+    return "sold"
+[hint] Both read `left = 1`, both wait for the bank, and both write 0.
+[hint] Reserve first, then pay. In real life a reservation also needs an end, in case the program dies in between.
+
+=== task bug-cache
+title: Debug: someone else's profile
+strand: 8
+level: 2
+concept: invalidation
+[brief]
+Three complaints about this code:
+
+1. “I changed my name and still see the old one.”
+2. “I logged in at *my* company and saw a person from *another* company.”
+3. “Our database gets the same question hundreds of times a second” (about people who have an empty bio).
+
+`cache` offers `get` (returns `None` if absent), `set` and `delete`. `db.load(tenant, uid)` and `db.save(tenant, uid, profile)` speak to the database. Every company (tenant) numbers its users from 1.
+[starter]
+def bio(cache, db, tenant, uid):
+    hit = cache.get(f"bio:{uid}")
+    if hit:
+        return hit
+    text = db.load(tenant, uid)
+    cache.set(f"bio:{uid}", text)
+    return text
+
+def set_bio(cache, db, tenant, uid, text):
+    db.save(tenant, uid, text)
+[tests]
+class Cache:
+    def __init__(self):
+        self.d = {}
+    def get(self, k):
+        return self.d.get(k)
+    def set(self, k, v):
+        self.d[k] = v
+    def delete(self, k):
+        self.d.pop(k, None)
+class DB:
+    def __init__(self):
+        self.d = {("acme", 1): "Ann", ("bolt", 1): "Bo", ("acme", 2): ""}
+        self.loads = 0
+    def load(self, t, u):
+        self.loads += 1
+        return self.d[(t, u)]
+    def save(self, t, u, x):
+        self.d[(t, u)] = x
+c, db = Cache(), DB()
+check("reads", bio(c, db, "acme", 1), "Ann")
+check("the second time from the cache", (bio(c, db, "acme", 1), db.loads), ("Ann", 1))
+check("another company, another person", bio(c, db, "bolt", 1), "Bo")
+set_bio(c, db, "acme", 1, "Anna")
+check("a change is visible", bio(c, db, "acme", 1), "Anna")
+check("and only there", bio(c, db, "bolt", 1), "Bo")
+n = db.loads
+check("an empty bio is cached too", ([bio(c, db, "acme", 2) for _ in range(5)], db.loads - n), ([""] * 5, 1))
+[solution]
+def key(tenant, uid):
+    return f"bio:{tenant}:{uid}"
+
+def bio(cache, db, tenant, uid):
+    hit = cache.get(key(tenant, uid))
+    if hit is not None:
+        return hit
+    text = db.load(tenant, uid)
+    cache.set(key(tenant, uid), text)
+    return text
+
+def set_bio(cache, db, tenant, uid, text):
+    db.save(tenant, uid, text)
+    cache.delete(key(tenant, uid))
+[hint] What must be in a cache key? Everything the answer depends on.
+[hint] `if hit:` is false for `""` and `0` as well.
+
+=== task bug-pool
+title: Debug: it works until lunch
+strand: 5
+level: 2
+concept: connection-pool
+[brief]
+Each morning the service is fine. By lunch every request fails with “pool is empty”, and a restart helps until the next day. Shortly before, the log always shows a few harmless errors about invalid orders.
+
+Repair `place_order`. While you are there: the partner call `ship()` takes two seconds and does not need the database. Do not hold a connection during it.
+
+`pool.take()` lends a connection or raises, `pool.give(c)` returns it. `c.save(order)` stores the order, and raises `ValueError` for an invalid one. That error must reach the caller.
+[starter]
+def place_order(pool, order, ship):
+    c = pool.take()
+    c.save(order)
+    label = ship(order)
+    c.save(order + ":" + label)
+    pool.give(c)
+    return label
+[tests]
+class Conn:
+    def __init__(self, saved):
+        self.saved = saved
+    def save(self, order):
+        if order.startswith("bad"):
+            raise ValueError("invalid order")
+        self.saved.append(order)
+class Pool:
+    def __init__(self, n):
+        self.saved = []
+        self.free = [Conn(self.saved) for _ in range(n)]
+    def take(self):
+        if not self.free:
+            raise RuntimeError("pool is empty")
+        return self.free.pop()
+    def give(self, c):
+        self.free.append(c)
+p = Pool(2)
+held = []
+def ship(o):
+    held.append(2 - len(p.free))
+    return "L1"
+check("a normal order", (place_order(p, "o1", ship), p.saved), ("L1", ["o1", "o1:L1"]))
+check("returned", len(p.free), 2)
+def attempt(order, s=ship):
+    try:
+        return place_order(p, order, s)
+    except Exception as e:
+        return type(e).__name__
+check("invalid ones are reported", [attempt("bad") for _ in range(5)], ["ValueError"] * 5)
+check("and lose no connection", len(p.free), 2)
+def broken(o):
+    raise OSError("partner is down")
+check("nor does a failing partner", ([attempt("o2", broken) for _ in range(5)], len(p.free)), (["OSError"] * 5, 2))
+check("none held during the slow call", max(held), 0)
+[solution]
+def save(pool, text):
+    c = pool.take()
+    try:
+        c.save(text)
+    finally:
+        pool.give(c)
+
+def place_order(pool, order, ship):
+    save(pool, order)
+    label = ship(order)
+    save(pool, order + ":" + label)
+    return label
+[hint] What happens to the connection when `save` raises?
+[hint] `try: … finally: …` runs the second part in any case. In everyday Python, a `with` block does it for you.

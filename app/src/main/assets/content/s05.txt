@@ -1,0 +1,382 @@
+=== lesson queue-curve
+title: The curve that bends
+strand: 5
+min: 10
+teaches: utilisation, queueing, littles-law
+goal: Know why a system is fine at 70% and dreadful at 95%.
+---
+A clerk needs one minute for each customer. Fifty-five customers arrive in an hour. That fits, with five minutes to spare. So why is there a queue?
+
+::ask queueing
+Why does a line form although the clerk is fast enough?
+- The clerk slows down :: Not in this story.
++ Customers do not arrive evenly :: Some minutes bring three, others none. The empty minutes are lost for ever. The clerk cannot save them up for the next rush.
+- Fifty-five is more than sixty can handle :: It is less.
+::
+
+::sim queue
+
+For one server with random arrivals and random work, the average time in the system is wonderfully simple:
+
+::math
+time = work ÷ (1 − utilisation)
+::
+
+::num unit=ms tol=0.05 concept=queueing
+A query takes 10 ms of work. The database is 90% busy. How long does a query take on average, waiting included?
+= 100
+10 ÷ (1 − 0.9) = 100 ms. At 50% busy it was 20 ms. At 95% it will be 200. The work never changed.
+::
+
+That is why “we still have 10% left” is not a comfort. It also explains why systems seem to fail *suddenly*. They went up a curve.
+
+::note heuristic
+Plan for 60 to 70% at the busiest hour. With many servers behind one queue you can go higher, because one slow job no longer blocks everybody. With very uneven work, go lower.
+::
+
+## One law for everything
+
+John Little proved in 1961 that for any stable system, however it works inside:
+
+::math
+L = λ × W      things inside = arrivals per second × time each spends there
+::
+
+::num unit=requests tol=0.05 concept=littles-law
+A service handles 400 requests per second, each taking 250 ms. How many are in progress at any moment?
+= 100
+400 × 0.25 = 100. So it needs about 100 threads or connections if each holds one. And if the database slows down and each takes 2.5 s, it suddenly needs 1,000. That is how a slow dependency empties a pool.
+::
+
+::task queue-sim
+
+::card queueing
+Work takes 10 ms and the server is 90% busy. What is the average time in the system?
+= About 100 ms. Work ÷ (1 − utilisation).
+::
+::card littles-law
+State Little's law with requests.
+= Requests in progress = requests per second × seconds each takes.
+::
+::card utilisation
+Why keep a server at 60–70% and not at 95%?
+= Waiting grows like 1 ÷ (1 − utilisation). Near 100% a small rise in load causes a huge rise in delay.
+::
+
+=== lesson percentiles
+title: The average never happened
+strand: 5
+min: 8
+teaches: percentiles, open-model
+goal: Report latency honestly, and test it without fooling yourself.
+---
+Ten requests. Nine take 10 ms and one takes 2 seconds. The average is 209 ms, a duration that nobody experienced.
+
+::run
+import random
+random.seed(4)
+times = [random.gauss(20, 4) for _ in range(970)] + [random.uniform(300, 900) for _ in range(30)]
+times.sort()
+def pct(p):
+    return times[int(p / 100 * len(times)) - 1]
+print(f"average {sum(times)/len(times):.0f} ms")
+for p in (50, 90, 95, 99, 99.9):
+    print(f"p{p}: {pct(p):.0f} ms")
+::
+
+The **p99** is the time that 99 of 100 requests stay under. It sounds like a corner case. Count again.
+
+::num unit=% tol=0.06 concept=percentiles
+Opening a page makes 60 requests. Each has a 1% chance of being slow. What percentage of page views meet at least one slow request?
+= 45
+1 − 0.99^60 = 0.45. Nearly half of your visitors see the “rare” case, on every single page.
+::
+
+And your heaviest users, with the longest histories and fullest baskets, sit in the tail more often than others. Amazon's Dynamo paper gives this as its reason for promising a time at the 99.9th percentile {dynamo}.
+
+::ask percentiles
+Three servers report p99 values of 80, 90 and 400 ms. What is the p99 of all requests together?
+- 190 ms, the average :: Percentiles cannot be averaged. The result has no meaning.
+- 400 ms, the largest one :: That is an upper bound, not the answer.
++ You cannot tell from these numbers :: You need the distributions. Keep histograms with fixed buckets, add them, and then take the percentile.
+::
+
+## The test that lies politely
+
+Your load test has 10 clients. Each sends a request, waits for the answer, then sends the next. The server freezes for 10 seconds.
+
+::ask open-model
+How many slow requests does this test record, if it normally sends 100 per second?
+- About 1,000 :: That is how many real users would have been stuck.
++ 10 :: Each client had one request open and then simply waited. The other 990 were never sent, so they are missing from your numbers.
+- None :: Each client did see one.
+::
+
+This mistake has a name, **coordinated omission**. The cure is an **open** load: requests start on schedule, whether or not earlier ones came back. Real users do not wait for each other. k6's arrival-rate mode does it, and that is how Covise's benchmark works.
+
+::note principle
+Say which percentile, over what period, measured where. “It takes 50 ms” is not a measurement.
+::
+
+::task percentile
+
+::card percentiles
+Can you average the p99 of three servers?
+= No. Combine their histograms and compute the percentile from that.
+::
+::card open-model
+What is wrong with a load test in which each client waits for its answer?
+= It sends less when the system slows down, and so hides the delay that real users would have had.
+::
+::card percentiles
+A page makes 60 requests, each slow 1% of the time. How many page views are affected?
+= About 45%. 1 − 0.99^60.
+::
+
+=== lesson races
+title: It works on my machine, one at a time
+strand: 5
+min: 9
+teaches: race-condition, locking, deadlock
+goal: Spot a race by reading, and choose the smallest cure.
+---
+`x = x + 1` looks like one step. It is three: read, add, write. Two threads can take those steps in any mixture.
+
+::sim race
+
+Tests rarely find it. The bad mixture needs a switch at exactly the wrong moment, perhaps once in a million runs. At a thousand requests a second, that is every quarter of an hour.
+
+The same thing happens without any threads. Two servers, one database:
+
+::code python
+if coupon.uses_left > 0:          # both servers read 1
+    coupon.uses_left -= 1         # both write 0
+    apply_discount()              # and both give the discount
+::
+
+::ask race-condition
+Which repair is right when there are several servers?
+- A lock around the check and the update in the Python code, so that only one request at a time gets there :: It works inside one process. The other server has its own lock.
++ `UPDATE coupons SET uses_left = uses_left - 1 WHERE id = ? AND uses_left > 0`, then check that one row changed :: The check and the change are one step, done where the data lives.
+- Read the row a second time just before writing, and only go on if it still shows a use left :: That makes the window smaller. It does not close it.
+::
+
+**Never check and then act on something others can change in between.** Do both in one atomic step, or hold a lock across both, or let a unique constraint refuse the second.
+
+## The cost of locks
+
+Two transfers run at once. The first locks account A, then wants B. The second locks B, then wants A. Both wait for ever. That is a **deadlock**.
+
+::ask deadlock
+What is the simplest rule that makes it impossible?
++ Always lock in the same order, for example the smaller account number first :: Then nobody can hold the second while waiting for the first.
+- Use shorter timeouts, so that nobody waits long for a lock :: They end a deadlock. They do not prevent it.
+- Use more and smaller locks, one for each column :: More chances to get it wrong.
+::
+
+Databases detect deadlocks and abort one side, so your code should be ready to run it again. In your own code, nobody checks.
+
+Locks also make a line. A lock held for 5 ms allows 200 holders per second, whatever your hardware. So hold them briefly, and never across a network call.
+
+::note heuristic
+In order of preference: do not share; let the database do it in one statement; use a unique constraint; use an optimistic version check; take a lock. Reach for a distributed lock last, and read [the lesson on leases](doc:leases) first.
+::
+
+::task counter-cas
+::task bug-tickets
+
+::card race-condition
+“Check, then act” on shared data: what is wrong, and what is the cure?
+= Someone can change it in between. Make both one atomic step, such as an UPDATE with the condition in its WHERE.
+::
+::card deadlock
+What rule prevents deadlocks?
+= Everyone takes locks in the same order.
+::
+::card locking
+A lock is held for 5 ms each time. What is the most that can pass per second?
+= 200, however many machines you have.
+::
+
+=== lesson pools
+title: A pool is a queue in disguise
+strand: 5
+min: 9
+teaches: connection-pool, backpressure
+goal: Size a connection pool, and decide what happens when it is empty.
+---
+Opening a database connection costs several round trips and, in PostgreSQL, a new process on the server. So services keep some open and lend them out. When all are lent, the next request waits. A pool is a queue, and all you learned about queues applies.
+
+::num unit=connections tol=0.1 concept=connection-pool
+A service gets 300 requests per second. Each holds a connection for 20 ms. How many are in use on average?
+= 6
+Little's law: 300 × 0.02 = 6. A pool of 10 is comfortable. A pool of 100 would be 94 idle connections, each taking memory on the server.
+::
+
+::ask connection-pool
+Requests wait for connections. Someone raises the pool from 10 to 200. The database has 8 cores. What happens?
+- The waiting disappears, since there are now enough connections for all :: It moves.
++ The database now does 200 things at once on 8 cores, and every query gets slower :: The line used to be outside, orderly and visible. Now it is inside, where all compete for the same cores, locks and memory.
+- Nothing changes, because the database limits itself :: Something does, and not for the better.
+::
+
+A smaller pool often gives **more** throughput. First ask why connections are held so long. A common culprit is a request that takes a connection at the start, calls a slow partner, and only then uses the database.
+
+::note covise
+In a generated service, a request holds its connection until it ends. If the service calls something slow, the pool must be sized for *that* time, or the slow call moved to a queue. Prediction and live view both show the pool as the limit when this happens.
+::
+
+## When it is empty
+
+Every pool and every queue needs two decisions: how long may someone wait, and what happens then? A pool without a wait limit turns a slow database into a service full of frozen threads. Then its callers freeze as well.
+
+::ask backpressure
+Work arrives faster than you can do it, and it will not stop soon. What is the honest option?
+- Keep an unlimited queue so that nothing is refused :: Memory runs out later, and by then every answer is too old to be of use.
++ Limit the queue and refuse the rest quickly, with a clear signal :: The sender learns the truth and can slow down, try elsewhere or tell its user. This is **backpressure**.
+- Drop requests silently :: The sender will assume a fault and send again.
+::
+
+::code http
+HTTP/1.1 503 Service Unavailable
+Retry-After: 5
+::
+
+::note principle
+There is always a limit. Either you choose it and test it, or the machine chooses it for you on the worst day.
+::
+
+::card connection-pool
+How do you estimate the size of a connection pool?
+= Requests per second × seconds each holds a connection, plus some room.
+::
+::card connection-pool
+Why can a larger pool make everything slower?
+= The database runs more at once than it has cores for. The queue moves from outside to inside, where work competes.
+::
+::card backpressure
+What two decisions does every queue need?
+= How long it may get, and what happens to the next one after that.
+::
+
+=== lesson scaling
+title: Another one just like it
+strand: 5
+min: 8
+teaches: stateless, scaling
+goal: Make copies of a service that anyone can talk to.
+---
+A shopping basket is stored in the memory of the server that handled your first click. Then you add a second server.
+
+::ask stateless
+What do users see?
+- Pages load twice as fast :: And something else.
++ Baskets that come and go :: Each click lands on one server or the other, and only one of them knows the basket.
+- Nothing, the balancer copies the memory :: No balancer does.
+::
+
+You could pin each user to a server. That is a **sticky session**. It works until that server restarts and its baskets vanish, or until one server ends up with all the busy users. The better rule: a service that takes requests keeps **nothing** between them that another copy would miss. Put it in a database, in Redis, or in a signed cookie. Then copies are interchangeable, and you can add them, kill them and replace them without asking anyone.
+
+::arch
+# State in the server. The second copy knows nothing.
+gw nginx 1,0 gateway
+a fastapi-service 0.3,1 api 1 + baskets
+b fastapi-service 1.7,1 api 2, empty
+gw -> a
+gw -> b
+# State outside. Any copy can answer.
+gw nginx 1,0 gateway
+a fastapi-service 0.3,1 api 1
+b fastapi-service 1.7,1 api 2
+s redis 1,2 baskets
+gw -> a -> s
+gw -> b -> s
+::
+
+## Up, or out?
+
+**Up** means a bigger machine. No code changes, no new kinds of failure, and today's largest have hundreds of cores and terabytes of memory. **Out** means more machines, with no ceiling in sight and all the trouble of Strand 7 to Strand 11.
+
+::ask scaling
+Your database server is at 80% CPU. It has 8 cores, and machines with 64 are for sale. The team wants to shard it. What do you say?
++ Look at the slowest queries, then buy the bigger machine :: A missing index may be all of it. A bigger machine is an afternoon's work. Sharding changes every query you will ever write.
+- Shard now, before it is too late and the data has grown even more :: You would pay the complexity years early.
+- Move to a distributed database, which grows by itself :: It is the same trade in another package.
+::
+
+::note heuristic
+Services out, databases up, for as long as you can. Then replicas for reads. Then split by feature. Sharding comes last, and it is still sometimes right.
+::
+
+::mission one-core
+
+::card stateless
+What makes a service easy to copy?
+= It keeps nothing between requests that another copy would miss. State lives in a store all copies share.
+::
+::card scaling
+In which order do you usually grow a relational database?
+= Fix queries and indexes, a bigger machine, read replicas, splitting by feature, and only then sharding.
+::
+
+=== lesson envelope
+title: On the back of an envelope
+strand: 5
+min: 9
+teaches: estimation
+goal: Turn “millions of users” into numbers that decide a design.
+---
+“Ten million users” says nothing about what to build. Ten million who check the weather once a day and ten million who stream video are different worlds. The bridge between the words and the design is five minutes of rough arithmetic.
+
+Know a handful of facts by heart:
+
+::table
+a day | about 100,000 seconds (86,400)
+1 million a day | about 12 a second
+the busiest hour | two to three times the average, often more
+a short text record | a few hundred bytes to 1 KB
+a phone photo | 2–4 MB
+one Postgres machine | some thousands of simple queries a second and more
+::
+
+::num unit="per second" tol=0.25 concept=estimation
+10 million people use an app every day and each opens it 6 times. Peak is 3 times the average. How many opens per second at peak?
+= 2100
+60 million ÷ 86,400 ≈ 700 a second. Times 3 ≈ 2,100. A few servers and one good database can take that. The word “millions” had hidden a small number.
+::
+
+::num unit=TB tol=0.25 concept=estimation
+The same app stores 2 photos per user per month at 3 MB each. How many TB does it add each month?
+= 60
+10 million × 2 × 3 MB = 60 million MB = 60 TB, or 720 TB a year before copies. *That* is the hard part of this product: storage and delivery, not requests.
+::
+
+Look at what just happened. Two sums, and you know where to spend your thinking.
+
+::ask estimation
+What is the most useful sentence to say after an estimate?
+- “So we need exactly 2,083.3 requests per second, and 7.3 terabytes in the first year” :: Four digits out of guesses with one digit.
++ “So reads are a hundred times writes, and storage is what grows. I'd design for those two” :: The number is a means. The conclusion is what the design needs.
+- “At this size, we clearly need a distributed database with several regions” :: Perhaps. It has to follow from the numbers.
+::
+
+Round hard and say your assumptions out loud: “I assume 1 KB each”. Being wrong by two rarely changes a design. Being wrong by a hundred does, and this catches it.
+
+::run
+users, per_day, peak = 10e6, 6, 3
+size_kb, keep_years, copies = 1, 5, 3
+avg = users * per_day / 86400
+print(f"average {avg:,.0f}/s, peak {avg * peak:,.0f}/s")
+print(f"stored: {users * per_day * size_kb * 365 * keep_years * copies / 1e9:,.0f} TB in {keep_years} years, {copies} copies")
+::
+
+There are more in Defend, under Estimation, with new numbers each time.
+
+::card estimation
+One million requests a day: how many per second?
+= About 12 on average, and perhaps 30 at the peak.
+::
+::card estimation
+What is an estimate for?
+= To find which part of the design is hard: reads, writes, storage, bandwidth or connections. Not for its digits.
+::

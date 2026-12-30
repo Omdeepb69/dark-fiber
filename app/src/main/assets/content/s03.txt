@@ -1,0 +1,525 @@
+=== lesson covise-first
+title: From a drawing to a running system
+strand: 3
+min: 10
+teaches: covise-canvas, covise-generate
+needs: balancer
+goal: Draw six blocks and get a system that starts.
+---
+Most architecture diagrams are wrong within a month. Somebody drew them, somebody else changed the code, and the two never spoke again. Covise starts from the other end: the diagram *is* the system. You draw it in VS Code, and it writes the services, the Dockerfiles, the gateway's configuration and the `docker-compose.yml` that runs them all {covise}.
+
+::ask covise-canvas
+On the canvas you try to connect Postgres to your API, dragging from the database to the service. What should a good tool do?
+- Draw the line. It is your diagram, and you know best :: Then the drawing can say things that no code could do.
++ Refuse, because a database does not call a service :: Covise knows for every pair of blocks who can call whom, and over which protocol. The other direction works, and becomes SQL with a pool.
+- Swap the arrow round silently, and go on :: Then you would not learn anything.
+::
+
+There are 21 blocks today. A gateway, a web app, Python services and workers, seven kinds of database, a pooler, a cache, three message brokers, object storage, and a stand-in for services you do not own. Select one and its **Learn** tab says when to use it, when not to, and how it fails. The bench in this app uses the same blocks, settings and texts, taken from Covise's own source.
+
+## Your first system
+
+This is the shape Covise's tutorial builds, a link shortener {covisetut}:
+
+::arch
+# A gateway and a service. It answers, and that is all.
+gateway nginx 1,0
+api fastapi-service 1,1
+gateway -> api
+# Links must survive a restart, so they go in a database.
+gateway nginx 1,0
+api fastapi-service 1,1
+db postgres 1,2
+gateway -> api -> db
+# Redirects are read far more often than links are made. A cache answers most of them.
+gateway nginx 1,0
+api fastapi-service 1,1
+cache redis 0,2
+db postgres 1,2
+gateway -> api -> db
+api -> cache
+# Counting clicks is not the user's problem. A queue takes it off the request.
+gateway nginx 1,0
+api fastapi-service 1,1
+cache redis 0,2
+db postgres 1,2
+mq rabbitmq 2,2
+worker worker 1.5,3
+gateway -> api -> db
+api -> cache
+api -> mq
+worker -> mq
+worker -> db
+::
+
+## Whose file is it?
+
+Press **Generate** and a project appears. The rule that makes it safe to press again is short: files in `gen/` belong to Covise and are rewritten; files in `app/` are yours and are never overwritten.
+
+::ask covise-generate
+You wrote your routes in `app/routes.py`. Then you add a second queue to the diagram and press Generate. What happens to your routes?
+- They are replaced by fresh examples :: That is what makes people afraid of generators. It does not happen here.
++ They stay exactly as they are :: `gen/` gets a new publishing function. Your files are only ever created or added to.
+- They are merged line by line, and you resolve conflicts :: No merge is needed when each file has one owner.
+::
+
+Read `gen/` before you write anything. `gen/resources.py` opens the database pool and the queue at startup, and tries again while containers are still starting. `gen/health.py` answers `/healthz` and `/readyz`. `gen/messaging.py` has one typed function for each queue you drew. It is ordinary FastAPI and SQLAlchemy code, and you could take it and leave Covise behind.
+
+::note desk
+You need VS Code 1.100 or newer, Docker with Compose v2, and `uv` if you want code analysis. Open an empty folder and run **Covise: New System** from the command palette. Drag in Nginx, FastAPI, Postgres, and connect them top to bottom. Press **Generate**, then **Run**, and open `http://localhost:8080`. Then stop reading and look at `services/api/gen/`.
+::
+
+::card covise-generate
+Which generated files does Covise own, and which are yours?
+= `gen/` is Covise's and is rewritten. `app/` is yours and is never overwritten.
+::
+::card covise-canvas
+Why does Covise refuse some connections?
+= It knows for each pair of blocks who can call whom and by which protocol. A database cannot call a service.
+::
+
+=== lesson covise-yaml
+title: The drawing is a text file
+strand: 3
+min: 7
+teaches: covise-yaml
+goal: Review a design the way you review code.
+---
+Behind the canvas is one file, `system.yaml`. Drag a block and the file changes. Edit the file and the canvas redraws. Neither is a copy of the other.
+
+::code yaml
+version: 1
+name: shortlinks
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  # Redirects are read-heavy: keep the hit rate above 90%.
+  cache: { type: redis }
+  db: { type: postgres }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db }
+  - { from: api, to: cache }
+layout:
+  gateway: { x: 280, y: 0 }
+::
+
+Only what differs from the defaults is written down. That comment survives: the canvas edits the file without flattening it.
+
+::ask covise-yaml
+What does this give a team that a drawing in a wiki does not?
++ A change of architecture shows up as a small diff in a pull request :: “replicas: 2” becomes “replicas: 4”, with a name, a date and a reason beside it.
++ The diagram and the running system cannot drift apart :: The system is generated from this file.
+- It draws nicer diagrams, with the right colours and tidy lines between the blocks :: Perhaps, but that is not the point.
++ A script or an AI agent can read and change the design :: It is a small file with a known schema.
+::
+
+Everything this app's bench draws is such a file. Under **More** you can share it, save it in an empty folder on your computer, and open it with Covise.
+
+::write
+Read the file above as if a colleague sent it for review. What would you ask or object to?
+- One database with no replica: what happens when it stops?
+- The cache has no stated rule for old values or how long they live
+- Two API replicas are fine for a crash, but nothing says what load they should hold
+- What the clicks or analytics need, if anything, since nothing is asynchronous here
+::
+
+::note desk
+Open your `system.yaml` beside the canvas. Change `replicas` by hand and save. Put the file in git, move a block, and look at the diff. Then add a comment above a node, change its settings on the canvas, and check that your comment is still there.
+::
+
+::card covise-yaml
+What is the relation between the canvas and system.yaml?
+= Two views of one design. Each edit in one shows in the other, and comments are kept.
+::
+
+=== lesson covise-live
+title: Watch the requests go by
+strand: 3
+min: 9
+teaches: covise-live
+needs: percentiles, traces
+goal: Find out where a slow request spent its time.
+---
+Press **Run** and the diagram comes alive. Lines thicken with traffic, dots travel along them, and each connection shows its rate and typical latency. This is measured, not animated for show: every service reports its work through OpenTelemetry, an open standard, to a small collector.
+
+What can you do with it that a page of log lines cannot? Take a slow request.
+
+::ask covise-live
+A redirect usually takes 6 ms. One took 640 ms. You open it in the **Requests** tab. What should you look for first?
+- The service with the largest total time, since that is where the request spent longest :: A service's total includes everything it waited for. The gateway will always look slowest.
++ The span with the most time *of its own*, not counting what it called :: That is where the time was really spent. Everything above it was only waiting.
+- The last span in the list, since it finished at the end :: Order tells you when things happened, not where the time went.
+::
+
+That waterfall is a **trace**. Look closely and you find something that ordinary logs lose. The API published a message and answered. Later, a worker picked the message up. In the trace they are still one story, because the request's id travelled inside the message.
+
+::seq gateway, api, cache, mq, worker, db
+# One click on a short link, one trace
+gateway -> api: GET /aZ3kQ9p
+api -> cache: get link
+cache -> api: hit
+api -> mq: publish click, trace id inside
+api -> gateway: 302 | The user is gone by now.
+mq -> worker: deliver
+worker -> db: insert click | Same trace, a moment later.
+::
+
+Four habits get the most from it. **Replay on diagram** shows one request hop by hop. The **Live** tab of a service has p50, p95 and p99, and says so when the last is far above the first. The **Live** tab of a broker shows what waits, what is in flight and what died. And the **timeline** goes back 15 minutes, so when something odd passed by, you drag back and look.
+
+::ask covise-live
+You stop the worker. Requests still succeed. Which view shows that something is wrong?
+- The API's error rate :: It is zero. The API does not depend on the worker.
++ The queue's Live tab :: Messages ready, and no consumers. Asynchronous failures are quiet. You have to watch the queue, not the users.
+- The latency of the gateway :: Unchanged.
+::
+
+::note desk
+Start your link shortener and send some traffic: `for i in $(seq 200); do curl -s -o /dev/null localhost:8080/$CODE; done`. Find the cache's hit ratio on its block. Open one request and replay it. Then `docker compose stop worker`, send 20 more, look at the broker, and start it again. Drag the timeline back to the moment it was red.
+::
+
+::card covise-live
+In a trace, which span is responsible for a slow request?
+= The one with the most time of its own, not counting the calls it waited for.
+::
+::card covise-live
+A worker is down but no user sees an error. Where does it show?
+= On the broker: the number of waiting messages grows and there are no consumers.
+::
+
+=== lesson covise-review
+title: A second pair of eyes
+strand: 3
+min: 9
+teaches: covise-review
+goal: Use the design review and the code analysis, and know when to overrule them.
+---
+A good reviewer does not say “this is wrong”. They say what will happen. With nothing selected on the canvas, the right-hand panel is such a reviewer. It reads the design on every change.
+
+::ask covise-review
+Your API publishes to a queue called `clicks`. You delete the worker that reads it. What should the review tell you?
+- Nothing. The API still answers, no request fails, and users do not notice a difference :: It works today.
++ Nothing consumes `clicks`, so messages pile up until the broker runs out of memory :: It names the consequence. That is what makes the warning worth reading.
+- The queue `clicks` will be deleted at the next Generate :: Queues do not go away because nobody reads them.
+::
+
+Other things it catches: a single replica that everything depends on, services that share one database, a slow third party called directly on the request path, more database connections than Postgres allows. Each finding has a **Why it matters**.
+
+::num unit=connections tol=0.02 concept=connection-pool
+An API runs 6 replicas with 2 processes each. Each process has a pool of 10, and the generated code allows as many overflow connections as the pool size. How many connections can it open at most?
+= 240
+6 × 2 × 10 × 2 = 240. Postgres allows 100 by default. Everything is fine in testing, and at the first real peak the database refuses connections. This is one of the findings you should never wave through.
+::
+
+## It reads your code too
+
+A diagram can be right while the code quietly does something else. Covise parses the Python in `app/`, without running it, and compares it with the design.
+
+::table
+finding | what it means
+`code-unknown-name` | The code uses a connection you removed from the diagram
+`code-unused-connection` | You drew a line that no code uses
+`code-bypass` | The code calls a connected service with its own client, and so skips timeouts, retries, the circuit breaker and tracing
+`code-undeclared-call` | The code calls something the diagram does not show
+::
+
+::ask covise-review
+Why does `code-bypass` matter if the call works?
+- Generated clients are faster, so a call by hand costs you some milliseconds each time :: Not the point.
++ On the day the partner is slow, that call has no timeout and no breaker, and the diagram says it does :: The protection you drew is not on the path you use.
+- Python does not allow two HTTP clients side by side in one service, and one will fail :: It does.
+::
+
+Above each function a small line says what it is on the diagram: which route, called by whom, or which connection it uses. While the system runs, it carries live numbers. You see the p95 of a call above the line of code that makes it.
+
+::note heuristic
+Rules like these know patterns, not your business. Two services sharing a database is a finding. In the tutorial it is accepted on purpose, for one read-only query on a statistics page. Either fix a finding or write down why you accept it.
+::
+
+Only Python is analysed, only what is certain from the source is reported, and a URL put together at run time is not guessed at.
+
+::note desk
+In your link shortener, open `services/api/app/routes.py` and add `import httpx`, then a call to `httpx.get("https://example.com")` in a route. Save, and look at the Problems panel. Then delete the connection from the worker to the broker on the canvas and read what the review says.
+::
+
+::card covise-review
+A call to a connected service uses its own HTTP client instead of the generated one. What is lost?
+= Its timeout, retries, circuit breaker and tracing. Covise reports it as `code-bypass`.
+::
+
+=== lesson covise-load
+title: How much will it take?
+strand: 3
+min: 11
+teaches: covise-load
+needs: queue-curve, percentiles, pools
+goal: Find a design's limit by formula, then by force, and compare.
+---
+“Will it scale?” is not a question. “How many requests per second, at which latency, until which part gives out?” is one, and Covise can answer it in two ways.
+
+**By formula.** *Predict the Capacity* sends a gentle load to learn what one request costs. Then it computes every limit it can from your settings and reports the lowest. **By force.** *Benchmark* sends fixed rates in steps, 5 seconds to warm up and 12 to measure, and grows until a step fails: p95 above 500 ms, more than 1% errors, refused requests, or a queue that keeps growing.
+
+::num unit="requests per second" tol=0.05 concept=covise-load
+One process, a pool of 1 and so 2 connections with overflow. A route runs a 100 ms query and then waits 100 ms for something else. How many requests per second do the connections allow?
+= 10
+2 connections ÷ 0.2 s = 10. The connection is held for the *whole* request, not just the query. Counting only the query, you would have said 20 and been wrong by half. Covise's documentation gives exactly this example {covise}.
+::
+
+::run
+# The limits of a small design. The lowest one wins.
+replicas, processes, pool = 2, 1, 5
+request_s, cpu_s = 0.040, 0.006
+limits = {
+    "connection pool": replicas * processes * pool * 2 / request_s,
+    "python processes": replicas * processes / cpu_s,
+    "gateway rate limit": 100,
+}
+for name, rps in sorted(limits.items(), key=lambda kv: kv[1]):
+    print(f"{name:<20}{rps:>7.0f} requests per second")
+::
+
+::ask covise-load
+You benchmark through the gateway and get exactly 100 requests per second, whatever you change behind it. Why?
+- The database is saturated at 100 queries a second, so nothing in front of it matters :: Then changes behind the gateway would move the number.
++ The gateway limits each client to 100 a second, and the load generator is one client :: You measured your own rate limit. Raise it, or send the load to the service directly.
+- Docker limits the network between containers on one machine :: Not at this rate.
+::
+
+## Two ways to be wrong
+
+Formulas know only what they model. On the test system in Covise's own checks, the prediction is 18 requests per second and the measurement 19. On the link shortener, an early version predicted 712 and the benchmark found 190: it had not counted the CPU of the single worker process. That is why you do both. **When they agree, you understand the system. When they differ, you are about to learn something.**
+
+Why fixed rates, and not a number of virtual users in a loop? Because real users do not wait politely. A looping client sends less when the system slows down, and so hides the very thing you came to see.
+
+::note warning
+Everything runs on your machine: the system, the telemetry and the generator. The result compares designs on that machine. It does not predict production, and Covise says so in the report.
+::
+
+::note desk
+Run **Covise: Predict the Capacity from the Design**, write down the number and the block it names, then run **Covise: Benchmark the Running System**. If they agree within 30%, change the limiting setting and do it again. Try the same design on this app's bench first: **Review** lists the limits by formula, and **Run** shows the lines growing.
+::
+
+::card covise-load
+Why does Covise send load at a fixed rate instead of with looping users?
+= Looping users slow down with the system and hide its delay. Real users keep arriving.
+::
+::card covise-load
+How long is a database connection held in a generated service?
+= For the whole request, not just the query. That is what the pool formula must use.
+::
+::card covise-load
+Prediction and benchmark disagree widely. What does it mean?
+= Something you did not model is the limit. Look at what was saturated when it broke.
+::
+
+=== lesson covise-chaos
+title: Break it while you watch
+strand: 3
+min: 9
+teaches: covise-chaos
+needs: silence, breakers
+goal: Test a belief about failure instead of holding it.
+---
+Every design contains beliefs. *If one replica dies, nobody notices. If the partner is slow, our pages stay fast.* They are cheap to write and rarely tested. Covise lets you cause the failure, watch the diagram, and take it back.
+
+::table
+fault | on | what it does
+crash | a block | Kills one replica. It returns when the time is up
+stop | a block | Stops every replica
+pause | a block | Freezes it. It accepts connections and answers nothing
+latency | a connection | Delays what the caller sends, up to 5 seconds
+loss | a connection | Drops a share of the packets. At 100% the line is cut
+::
+
+::ask covise-chaos
+Which of these is usually hardest on the services that call it?
+- Stop :: The connection is refused at once. The caller fails fast and knows it.
++ Pause :: The caller connects, sends, and waits for its whole timeout while it holds a thread and perhaps a database connection. A dead dependency is kinder than a silent one.
+- Crash of one replica out of three :: The gateway tries another.
+::
+
+A fault lasts 60 seconds unless you say otherwise and then reverts by itself, even if VS Code is closed. The block carries a red badge with the time left, so nobody mistakes the experiment for a bug. Network faults use the Linux kernel's own traffic control on the caller's interface. Nothing in your design or code changes to make them possible.
+
+## Three failures to win
+
+Covise has three graded challenges. Each gives you a design that fails a measured goal, and you change it until it passes. All three are also on this app's bench as missions:
+
+::mission front-door
+::mission lose-a-replica
+::mission slow-partner
+
+They were checked both ways on real containers. With one replica, the crash gave 100% errors while it lasted; with a good design, 0.2% or less. With the partner 3 seconds slower, the route that needs it went from a p95 of 5,001 ms to 1,011 ms: still an error, but a quick one.
+
+::ask covise-chaos
+In the slow-partner challenge the partner stays slow. What can your design still get right?
++ Pages that do not need the partner stay fast :: That is the main prize: the failure stays where it is.
++ Calls that need it fail in about a second instead of hanging :: A quick “not now” lets the user, and your threads, move on.
+- The partner's answers still arrive on time, thanks to the retries :: Nothing you draw can make somebody else faster.
+::
+
+::note desk
+With your system running, use **Covise: Inject a Fault (Chaos Test)**. Before each one, say out loud what you expect to see. Add 200 ms between `api` and `db` and compare the change in your p95 with the number of queries per request. Then **Covise: Start a Challenge** in an empty folder.
+::
+
+::card covise-chaos
+Why is a frozen dependency worse than a stopped one?
+= Stopped refuses at once. Frozen accepts and stays silent, so every caller holds its thread and connections until the timeout.
+::
+::card covise-chaos
+What happens to an injected fault if you close VS Code?
+= It still ends. A helper removes network faults when their time is up, and Covise takes back the ones it started.
+::
+
+=== lesson covise-patterns
+title: Patterns you can switch on and read
+strand: 3
+min: 10
+teaches: covise-patterns
+needs: outbox, breakers, idempotent, sagas
+goal: Turn a pattern on with one setting, then read how it works.
+---
+You can know what an outbox is for years without having seen one. Covise turns the common patterns into settings. The value is less in the switch than in what appears in `gen/` afterwards.
+
+::table
+you want | set | then read
+No lost events | Delivery: `outbox` on the connection to the broker | `gen/outbox.py`
+Safe retries of a POST | Idempotency keys, on the service | the middleware, and the table it uses in Postgres
+Quick failure when a partner is down | Circuit breaker, on the connection | `gen/circuit.py`
+A change across services | A **Saga orchestrator** block | `app/sagas.py`, which is yours
+Reads in their own shape | A **Read model** block | `app/projection.py`
+Logins | Authentication on the service | `gen/auth.py`
+::
+
+::ask covise-patterns
+You set Delivery to `outbox`. The worker still has to ignore duplicates. Why?
+- The outbox writes each message twice, to be on the safe side :: It writes it once, in your transaction.
++ The relay may publish a row, crash, and publish it again after the restart :: It cannot mark the row as sent and publish in one step. So “never lost” costs “sometimes twice”.
+- RabbitMQ keeps copies of messages, and sometimes delivers both :: Not by design.
+::
+
+::code python
+# Your code, in app/routes.py. The order and its message commit together.
+session.add(order)
+await publish_orders({"id": order.id}, session=session, message_id=str(order.id))
+await session.commit()
+::
+
+This is what the switch bought. Without the outbox, that function talks to the broker directly, and a crash between the two lines loses the message. With it, both are rows in one transaction.
+
+::ask covise-patterns
+A saga calls three services and the third fails. The undo steps call the first two again. What must be switched on in those services first?
+- Circuit breakers :: Useful, but not what makes undoing correct.
++ Idempotency keys :: A saga repeats steps after a crash or a timeout. Without keys, a repeat might reserve twice or refund twice. The design review reminds you.
+- A second database :: No.
+::
+
+A **read model** follows a Kafka topic and keeps its own table in the shape your pages want. It reports how far behind it is, and can rebuild itself from the topic when you change its shape.
+
+::note principle
+A pattern you switched on and did not read is a pattern you cannot debug. Generate it, read it, then break it with a fault and see it work.
+::
+
+::note desk
+On your link shortener, set the connection from `api` to `mq` to outbox delivery and generate. Read `gen/outbox.py` from top to bottom. Then stop `mq` for 30 seconds with a fault, create links meanwhile, and watch the messages arrive after it returns.
+::
+
+::card covise-patterns
+Covise's outbox delivery never loses a message. What does it still allow?
+= Duplicates. The relay can publish, crash before marking the row, and publish again.
+::
+
+=== lesson covise-agent
+title: Work with an agent, and check its work
+strand: 3
+min: 8
+teaches: covise-mcp
+goal: Let an AI assistant design and test, with evidence.
+---
+Ask an AI model to design a system and you get confident prose. Ask it to *run* the system and the confidence is tested. Covise has a server for the Model Context Protocol, through which an assistant such as Claude Code can use the same tools you do.
+
+::code text
+get_system · add_block · connect · configure · lint
+generate · run · status · get_live_metrics · get_trace
+estimate_capacity · benchmark · load_test
+inject_fault · clear_faults · explain_bottleneck · analyze_code
+::
+
+::ask covise-mcp
+An assistant says: “I added a cache, so reads are now ten times faster.” What do you ask for?
+- A longer explanation of how the cache works and why it helps :: More words are not more evidence.
++ Two benchmarks of the same request mix, before and after :: It has a tool for that. A claim about speed without a measurement is a guess, whoever makes it.
+- The code of the cache, to review it line by line :: It may be fine and still not be on the slow path.
+::
+
+Every edit goes through the same checks as yours. A connection that cannot exist is refused, and each change returns the design review, so the agent sees what it broke. It works on `system.yaml` on disk, so save your own changes first.
+
+A session that works well sounds like this: *“Read the system. Predict its capacity and tell me the lowest limit. Change only that setting. Benchmark. Show me both numbers.”* One change, one measurement.
+
+## The interviewer
+
+The same server has an **interview** prompt with four questions: a URL shortener, notifications, a checkout and a news feed. The agent gives you numbers when you ask, you design on the canvas, and it reviews the result against a rubric with evidence from the diagram, such as “one replica: api”. Then it loads and breaks your system while you explain. Covise's authors note what that cannot guarantee: how good the conversation is depends on the agent.
+
+::write
+What would you never let an agent do to a design without looking yourself?
+- Accept or silence a review finding without a written reason
+- Raise limits, pools or timeouts until a test passes, without saying what now gives out next
+- Loosen a guarantee, such as dropping the outbox or idempotency keys, for speed
+- Change data or schemas that already hold something you care about
+::
+
+::note desk
+Run **Covise: Connect an AI Agent (MCP)**. It copies a command for your terminal. Then ask: “Inject 200 ms of latency between api and db, run 50 requests per second for 30 seconds, and explain the bottleneck.” Check its answer against the canvas.
+::
+
+::card covise-mcp
+An agent claims its change made a system faster. What evidence should it bring?
+= A benchmark of the same request mix before and after, with only that change between them.
+::
+
+=== lesson covise-limits
+title: Where Covise stops
+strand: 3
+min: 8
+teaches: covise-limits
+goal: Pick the right tool for the next question.
+---
+A tool you trust too far is worse than no tool. This is what Covise 0.1.4 does not do, from its own documentation, and what people use for those questions.
+
+::table
+question | Covise | reach for
+Does this design hold together? | Yes, on your machine | nothing else yet
+How will it behave on 40 servers? | No. One machine | a test in a real environment
+Deploy it to a cloud | No | Terraform or OpenTofu, Kubernetes, a platform
+Load from many places | No. One generator, one client | k6 or Gatling, distributed
+Is my consensus or lock algorithm correct? | No | TLA+, Jepsen
+Services in Go or Java | They are not generated or analysed | their own frameworks, OpenTelemetry
+Months of metrics and alerts | No. 15 minutes of history | Prometheus, Grafana, a hosted service
+::
+
+::ask covise-limits
+A benchmark in Covise says your design holds 900 requests per second. What may you tell your boss?
+- Production will hold 900 a second as well, and more if we add servers, so we are safe for this year :: The gateway, the services, the database and the load generator all shared one laptop.
++ This design holds about three times what the last one did, on the same machine, and the database gives out first :: Comparisons and the *order* in which things break carry over. Absolute numbers do not.
+- Nothing at all. A measurement on a laptop has no meaning whatever for anyone :: That throws away the useful part.
+::
+
+Some limits are smaller and will bite you anyway. It is tested on Linux, not on Docker Desktop. The gateway speaks plain HTTP. Cassandra has no live gauges. A network fault aims at the addresses it found when it began, so a container that restarts slips out from under it.
+
+And some things no simulator shows, this app's bench included: a real user's behaviour, a neighbour on the same cloud host, a kernel bug, the person who runs the wrong command. That is why Strand 7 and Strand 12 exist.
+
+::write
+You designed a ticket shop in Covise and it passed its challenges. Name the next three questions, and how you would answer each.
+- How it behaves with real network distance and several machines, tested in a staging environment
+- How it is deployed, rolled back and watched for months, with infrastructure as code and monitoring
+- Whether the overselling rule holds under concurrency, with a targeted test or a model
+- What a day of real traffic looks like, with recorded or realistic load
+::
+
+::note principle
+Every model leaves something out. Before you trust its answer, say what it leaves out and whether your question depends on that.
+::
+
+::card covise-limits
+What carries over from a benchmark on your laptop, and what does not?
+= Comparisons between designs and what breaks first carry over. Absolute numbers do not.
+::

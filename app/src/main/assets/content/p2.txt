@@ -1,0 +1,710 @@
+=== paper p-gfs
+needs: sharding, kernel
+title: The Google File System
+short: GFS
+source: gfs
+strand: 11
+level: 2
+min: 12
+goal: Design storage where broken disks are the normal case.
+---
+Google in 2003: thousands of cheap machines, some of them always broken. Files of many gigabytes, written once, mostly appended to, and read from beginning to end. No file system had been built for this. So the authors did what engineers rarely dare: they changed the *rules* of a file system to fit the use {gfs}.
+
+::ask cost
+Ordinary file systems use blocks of 4 KB. What speaks for 64 **MB** here?
++ Fewer questions to the master :: One answer lasts for 64 MB of reading.
++ Less bookkeeping :: Under 64 bytes per chunk, so everything fits in the master's memory. One petabyte is about 16 million chunks, so under a gigabyte.
+- Less wasted space with small files :: The opposite. Small files are what it is bad at.
+::
+
+::arch
+# The master knows, but does not carry
+c client App 0,1
+m server Master 1,0
+s1 disk Chunkserver 1,1
+s2 disk Chunkserver 2,0.5
+s3 disk Chunkserver 2,1.5
+c -> m
+# The data takes the direct way
+c client App 0,1
+m server Master 1,0
+s1 disk Chunkserver 1,1
+s2 disk Chunkserver 2,0.5
+s3 disk Chunkserver 2,1.5
+c -> s1 -> s2 -> s3
+::
+
+One **master** holds all names and places, in memory. Clients ask it only *where*, remember the answer, and fetch the data straight from the chunkservers. So a single machine can lead hundreds without being in the way.
+
+## Writing to three at once
+The data flows in a chain from one server to the next, so each machine's network is fully used. Who decides on the *order*, though? The master gives one of the three a **lease** of 60 seconds. This *primary* numbers all changes, and the others follow.
+
+## The strange operation
+**Record append**: “put this somewhere at the end, and tell me where”. A hundred writers can do that at once without a lock. If one copy fails, the client tries again.
+
+::ask delivery-semantics
+What do readers find after such a repeat?
+- Exactly one copy of each record, in the same place on all three chunkservers :: That is what one would like.
++ Perhaps the record twice, and rubbish in between, in different places on different copies :: GFS promises **at least once**. Readers skip padding by checksums and filter repeats by a record number. The authors found that a fair price.
+- Nothing at all, until the master has repaired the chunk in the background :: At least one complete copy is guaranteed.
+::
+
+::note idea
+Loosen a guarantee which your few users can do without, and the system becomes simple and fast. It worked because the users sat down the hall.
+::
+::note assumption
+Few, huge files. Throughput matters more than response time. Applications can live with repeats.
+::
+::note limit
+One master, one memory. As files became more and smaller, it became the limit. Google's successor Colossus spreads metadata over many machines, in Bigtable. And keeping three full copies gave way to [erasure coding](doc:cheap).
+::
+::note today
+HDFS is a faithful copy, NameNode included. The principle that *metadata and data go separate ways* is in nearly every storage system since.
+::
+
+::num unit=MB tol=0.1 concept=estimation
+Your cluster stores 640 TB in 64 MB chunks. The master needs 64 bytes for each. How many MB of memory?
+= 640
+640 TB ÷ 64 MB = 10 million chunks × 64 bytes = 640 MB. Now do it with files of 64 KB: a thousand times as much.
+::
+
+::card sharding
+Why can GFS manage with a single master?
+= It only answers “where?”. Data flows directly between clients and chunkservers, chunks are large, and all metadata fits in memory.
+::
+::card lease
+What does the 60-second lease in GFS do?
+= It makes one replica the primary, which decides the order of changes, without asking the master each time.
+::
+
+=== paper p-mapreduce
+needs: sharding
+title: MapReduce: Simplified Data Processing on Large Clusters
+short: MapReduce
+source: mapreduce
+strand: 11
+level: 1
+min: 10
+from: p-gfs
+goal: Program a thousand machines with two functions.
+---
+Google's engineers wrote programs that went through the whole web: counting words, turning links round, building the index. The calculation was often ten lines. Around it were a thousand lines to divide the work, move data about, and survive broken machines. Every time anew {mapreduce}.
+
+::note idea
+Separate *what* from *how on a thousand machines*. You write **map**, from one record to pairs, and **reduce**, from a key and all its values to a result. The system does the rest.
+::
+
+::task mapreduce
+
+::seq Input, Map, Disk, Reduce
+# Counting words
+Input -> Map: “the cat sat” | The work goes to the data, since the disk with this piece is on the same machine if possible.
+Map -> Disk: the 1, cat 1, sat 1 | On the *local* disk, already divided for each reducer.
+Disk -> Reduce: all with “the” | The shuffle. Every reducer fetches from every mapper.
+Reduce -> Reduce: sort, add up
+::
+
+::ask partial-failure
+A machine dies. It had *finished* three map tasks and one reduce task. What has to be done again?
++ The three map tasks :: Their results lay on its own disk, and that is gone.
+- The reduce task :: Its result is in GFS, on three machines.
+- Everything :: That would never end with a thousand machines.
+::
+
+This is so simple because map and reduce have no side effects. Doing one twice does no harm.
+
+## The slow one
+Near the end the whole job often waits for one machine with a bad disk. The paper calls it a **straggler**. When little is left, the master starts what is still running a *second* time elsewhere, and takes whichever finishes first. In the paper's sorting test, the job took **44% longer** with this switched off. It is [hedging](doc:tail), years before the word.
+
+::note assumption
+Everything can be put into two steps, and minutes are fast enough. No side effects.
+::
+::note limit
+Whoever needs ten steps writes to disk ten times in between. Machine learning goes over the same data a hundred times. Spark (2012) kept intermediate data in memory and remembered how to calculate it again if lost.
+::
+::note today
+Hardly anyone writes MapReduce by hand now. But every `GROUP BY` in a big warehouse is one: partial sums locally, shuffle by key, final sums. If such a query is slow, look at the shuffle, and at a key that is far more frequent than the rest.
+::
+
+::write
+Your job counts page views per country. One reducer runs for an hour, the others for a minute. Why, and what do you do?
+- One key, one country, has most of the data: a hot key
+- Add up on the mappers already, so that each sends one number for each country
+- For things that cannot be added up: split the key into parts, then combine
+- Backup tasks do not help. The machine is not slow, its work is large
+::
+
+::card sharding
+What is the shuffle in MapReduce, and why does it matter?
+= Each reducer fetches its keys from every mapper. It is the network-heavy part, and usually what limits the job.
+::
+::card hedging
+How does MapReduce deal with stragglers?
+= Near the end it starts a second copy of the remaining tasks and takes the first result.
+::
+
+=== paper p-bigtable
+needs: lsm, leases
+title: Bigtable: A Distributed Storage System for Structured Data
+short: Bigtable
+source: bigtable
+strand: 11
+level: 3
+min: 13
+from: p-gfs, p-lsm, p-chubby
+goal: Build a database out of a file system and a lock service.
+---
+GFS stores large files. But Google needs to look up *one* web page out of billions, and change one satellite picture. A relational database of that size did not exist. What can you build if you give up most of a database's comforts? {bigtable}
+
+## The model
+A huge sorted map: *(row, column, time) → bytes*. Rows are sorted by name. Only a single row can be changed in one step. No joins, no SQL.
+
+::ask shard-key
+Web pages are stored with the row name `com.cnn.www/index.html`, so with the domain turned round. Why?
+- It is shorter :: The same length.
++ Rows are sorted :: So everything from one site, `com.cnn.*`, lies together. Reading a whole site is one straight strip. The choice of a row name is the most important decision in such a store.
+- To spread the load :: It concentrates it, in fact.
+::
+
+## Tablets
+A table is cut into **tablets** of 100–200 MB along its rows. A tablet server is in charge of some of them. If it dies, others take them over. No data moves: it is all in GFS.
+
+::arch
+# One tablet, from the inside
+w client Write 0,0
+r client Read 0,2
+log log Log in GFS 1,0
+mem mem Memtable 1,1
+s1 disk SSTable 2,0.5
+s2 disk SSTable 2,1.5
+w -> log
+w -> mem
+r -> mem
+r -> s1
+r -> s2
+::
+
+This is an [LSM-tree](doc:p-lsm), spread over many machines. Writes go to the log and into memory. When that is full, a sorted file, an **SSTable**, is written and never changed again. Reads mix all of them. Compaction merges.
+
+::ask bloom-filter
+A read for a row that does not exist looks through every SSTable. What helps?
+- A faster disk for the SSTables :: Still one access for each.
++ A Bloom filter for each SSTable :: The paper reports that most lookups of non-existent rows then never touch the disk.
+- Deleting the older files earlier :: They hold valid data.
+::
+
+## Who owns what?
+Two servers in charge of one tablet would be a disaster. Each server holds a lock in [Chubby](doc:p-chubby). If it loses that, it stops serving *by itself*. The master does not guess who is alive, but asks Chubby. Clients find tablets through an index of three levels and hardly ever speak to the master.
+
+::note idea
+Stand on layers that already work. Copies: GFS. Agreement: Chubby. What is left for Bigtable is the part that nobody had yet.
+::
+::note assumption
+Transactions over several rows are rarely needed. The paper reports so, and many users disagreed later.
+::
+::note limit
+Because teams wanted transactions all the same, each built them on top, badly. That experience led to [Spanner](doc:p-spanner), whose paper says it is better to let programmers deal with slow transactions than to always code around their absence.
+::
+::note today
+HBase is a copy, Cassandra joins Bigtable's storage with [Dynamo's](doc:p-dynamo) distribution, and SSTables with Bloom filters are in RocksDB, inside countless databases.
+::
+
+::task bloom
+
+::card lsm
+What are memtable and SSTable?
+= The sorted buffer in memory for new writes, and the sorted, unchangeable files it is flushed to.
+::
+::card lease
+How does Bigtable prevent two servers from serving the same tablet?
+= Each server holds an exclusive lock in Chubby and stops serving on its own when it loses it.
+::
+
+=== paper p-chubby
+needs: agreement, leases
+title: The Chubby Lock Service for Loosely-Coupled Distributed Systems
+short: Chubby
+source: chubby
+strand: 10
+level: 3
+min: 10
+from: p-paxos
+goal: Learn why Google gave developers a lock and not a library.
+---
+At Google many systems needed to choose a leader. Each could have built in [Paxos](doc:p-paxos). Mike Burrows describes why it became a *service* with locks and small files instead, and what people then did with it {chubby}.
+
+::ask consensus
+Why not simply a Paxos library?
++ Projects begin small and without a thought of agreement :: A lock can be added later with a few lines. Turning a program into a replicated state machine means rebuilding it.
++ Whoever becomes leader must also make that *known* :: A small file, in the same service, does.
++ With a library each application needs three or five machines of its own to have a majority :: With a service, a single client can go ahead safely.
+::
+
+Five machines agree through Paxos on one master. Clients speak only to that, and it looks like a tiny file system: `/ls/cell/service/leader`. Files can be locked, and you can be told when one changes.
+
+::note idea
+**Coarse** locks: held for hours or days, not for milliseconds. So the service is rarely asked, and may be gone for a moment without everything standing still.
+::
+
+## Caching and silence
+Clients keep files in memory. Before a file changes, the master tells all who hold it, and waits until they have let go. When the connection breaks, a client no longer knows whether its copy is valid. The paper calls that state **jeopardy**. For 45 seconds by default it waits and hopes to find a new master.
+
+::ask lease
+A client takes a lock, sends a write to a storage server, and dies. Someone else takes the lock. Then the old write arrives. What does Chubby offer?
+- Nothing can be done about a message that is already on its way :: There is something.
++ A **sequencer**, a number which the storage server checks :: It is the [fencing token](doc:leases). For servers that cannot check one, there is a lock-delay as an imperfect help: after a crash, the lock stays closed for up to a minute.
+- It finds the old write and deletes it :: It does not see it.
+::
+
+## What people did with it
+The most important use turned out to be a surprise: **names**. Chubby replaced DNS inside Google for many purposes, because the answer changes at once, without waiting for an expiry time.
+
+And since it was so reliable, people relied on it as if it could never fail. The SRE book tells how Google solved that: if a quarter passed without a failure, they switched it off on purpose for a moment {sre}.
+
+::write
+Your team depends on an internal service which has never failed. What would you do before it does?
+- Find out who depends on it, and how strongly
+- Announce an objective, and do not be much better than it
+- Switch it off deliberately at a calm time, first in a test, then briefly for real
+- Let clients keep going with old data for a while
+::
+
+::note limit
+All writes go through one master. It is made for little data that is read much. A few services which used it as a database or as a message channel had to be stopped.
+::
+::note today
+ZooKeeper, etcd and Consul play this part outside Google. Kubernetes keeps its whole state in etcd.
+::
+
+::card consensus
+Why did Google offer consensus as a lock service rather than as a library?
+= It fits into existing programs, also publishes the result, and clients need no majority of their own.
+::
+::card blast-radius
+Why did Google switch Chubby off on purpose?
+= It was so reliable that others depended on it without a plan for failure. Planned outages exposed that.
+::
+
+=== paper p-dynamo
+needs: quorums, ring, clocks
+title: Dynamo: Amazon's Highly Available Key-value Store
+short: Dynamo
+source: dynamo
+strand: 10
+level: 3
+min: 14
+from: p-lamport, p-karger, p-cap
+goal: Choose “always writable”, and pay for it knowingly.
+---
+A customer puts a book in the basket. At that moment a disk fails, a network path flaps, or “data centers are being destroyed by tornados”, as the paper puts it. The book has to go in all the same {dynamo}. A shop that refuses loses money at once. A shop that shows one book too many has to ask again.
+
+::ask cap
+Which side of CAP is this?
++ Available. The store accepts writes even if it cannot reach all copies :: Then the copies differ, and someone must bring them together.
+- Consistent. All copies show the same basket, wherever somebody looks :: It would have to refuse the book.
+- Both, because Amazon has enough data centres :: Not during a split.
+::
+
+The goal is just as unusual: not a good average, but 300 ms for **99.9%** of requests. Amazon noticed that the slowest requests often belong to the best customers, those with the longest history.
+
+## A box of known tools
+::table
+problem | tool | meet it again in
+Who has what? | consistent hashing, virtual nodes | [ring](doc:ring)
+Always writable | sloppy quorum: if one is down, another keeps the note for it (*hinted handoff*) | [quorums](doc:quorums)
+What contradicts what? | vector clocks | [clocks](doc:clocks)
+Copies that have been away for long | Merkle trees: compare hashes of hashes and send only the differences | Git, Cassandra
+Who belongs to it? | gossip | [rumours](doc:rumours)
+::
+
+Not one was new. That they fit together and carry a real shop was the news.
+
+::seq Client, X, Y, Z
+# How one basket becomes two
+Client -> X: add book → version [X:1]
+Client -> X: add pen → [X:2]
+X -x Z: the network splits
+Client -> Y: add mug, having seen [X:2] → [X:2, Y:1]
+Client -> Z: add lamp, having seen [X:2] → [X:2, Z:1]
+Y -> Client: two versions, neither newer | Neither contains the other.
+Client -> X: merged: book, pen, mug, lamp → [X:3, Y:1, Z:1]
+::
+
+::ask crdt
+The shop merges two baskets by taking everything from both. Which fault can customers see?
+- A book they had put in is missing :: That is just what cannot happen.
++ Something they had deleted comes back :: Joining two sets does not know whether one is missing something because it was removed or because it never arrived. The paper says so openly. [CRDTs](doc:p-crdt) solved it later, with marks for deletion.
+- The same book at two different prices :: Prices are not in the basket.
+::
+
+::task vector-clock
+
+::note idea
+Move the conflict from *writing* to *reading*, and let the application solve it, because it knows what a basket is.
+::
+::note assumption
+Simple access by key. Values under 1 MB. Trusted surroundings. And, above all: developers who want to write merging code.
+::
+::note limit
+Most did not. Amazon's cloud service DynamoDB has little more than the name and the partitioning from this: it has a **leader** for each partition, elected through Paxos ([2022 paper](doc:p-dynamodb)). Cassandra gave up vector clocks for “last writer wins”.
+::
+::note today
+Read it for its attitude: begin with what the *business* can tolerate, and derive the technology from it.
+::
+
+::num unit=ms tol=0.05 concept=quorum
+N = 3, R = 2, W = 2. The three replicas answer in 5, 12 and 400 ms. How long does a read take?
+= 12
+You wait for the second-fastest. The straggler harms no one. That is how quorums help with the tail, and why R = 1 is faster still, and riskier.
+::
+
+::card quorum
+What is a sloppy quorum with hinted handoff?
+= If a replica is down, another healthy node takes the write with a note, and hands it over later.
+::
+::card vector-clock
+How does Dynamo recognise that two versions conflict?
+= By vector clocks: neither includes the other. It gives both to the application for merging.
+::
+
+=== paper p-dapper
+needs: traces
+title: Dapper, a Large-Scale Distributed Systems Tracing Infrastructure
+short: Dapper
+source: dapper
+strand: 12
+level: 2
+min: 9
+goal: Follow a request through a thousand machines without slowing it down.
+---
+A search at Google touches thousands of machines, in dozens of services, by teams who do not know each other. It is slow. Whose fault is it? No single person can know {dapper}.
+
+::ask tracing
+How do you connect the work of a thousand machines for one search?
+- By time: everything between 12:00:01.0 and 12:00:01.3 :: Thousands of searches run at the same moment. The paper calls guessing from times and statistics a *black box*. It needs a lot of data and errs.
++ By an id that travels with every call :: Every program has to pass it on, and that is the difficulty.
+- By asking the teams :: That was the situation.
+::
+
+::note idea
+Nobody adds tracing to a thousand programs by hand. But all of them use the *same* few libraries, for calls, threads and callbacks. Build it in there once, and nobody has to do anything. Google could do that because everyone used the same.
+::
+
+## A tree of spans
+Each piece of work is a **span**: a name, start, end, and its parent. Together they are a tree. Machines write spans to a local file. Another program collects them later, so the traced request never waits. Typically it takes under 15 seconds until they are in the central store, one row per trace in [Bigtable](doc:p-bigtable).
+
+## Only every thousandth
+::ask observability
+With every request traced, one search workload became 16% slower in the paper's test. With one in 1,024, the effect was lost in the noise. Is one in a thousand not too few?
+- Yes, you miss nearly everything :: You do miss nearly every single one.
++ Not with many requests :: What happens often enough to matter turns up a thousand times a day even so. But with a service that gets ten requests a minute, one in 1,024 is nothing. So the rate has to adapt.
+- No, because errors are always recorded :: Not when you decide at the *beginning*.
+::
+
+::sim tail
+
+The paper lists surprises, such as services that called another one far more often than needed, or that spoke to a main copy instead of a replica. A picture of a single request showed it in seconds.
+
+::note assumption
+One company, a few common libraries, and services that call each other directly.
+::
+::note limit
+Work done *for many requests at once*, such as a batched write, does not belong to one trace. And a trace shows *where* time goes, not always *why*.
+::
+::note today
+Zipkin and Jaeger were built on this paper. **OpenTelemetry** is now the common language, with W3C's `traceparent` header. Deciding on a sample at the *end*, once you know that something went wrong, is the most important addition.
+::
+
+::write
+Your trace of a slow request shows: A calls B, 30 ms. Then nothing for 400 ms. Then A calls C, 20 ms. What might be in the gap, and how do you find out?
+- Computing within A, waiting for a connection from the pool, a garbage collection, a lock
+- Something that is not traced, such as a database library without support
+- Give A finer spans around the suspects
+- Compare with A's CPU use and pool metrics at that moment
+::
+
+::card tracing
+Why could Google trace its services without changing them?
+= Tracing was built into the few common libraries for calls and threads, which passed on the ids.
+::
+::card tracing
+Sampling at the start or at the end of a request: what is the difference?
+= At the start is cheap but misses rare failures. At the end keeps the interesting ones, but all spans must be held until then.
+::
+
+=== paper p-zookeeper
+needs: agreement, leases
+title: ZooKeeper: Wait-free Coordination for Internet-scale Systems
+short: ZooKeeper
+source: zookeeper
+strand: 10
+level: 3
+min: 10
+from: p-chubby, p-paxos
+goal: Build locks out of something that has no locks.
+---
+Chubby offers locks. The team at Yahoo! asked a different question: what is the *smallest* thing from which everyone can build their own locks, leaders and lists? {zookeeper}
+
+Their answer is a small tree of data nodes, kept in the memory of a few machines, and a handful of operations. No operation waits for another client. That is why they call it **wait-free**.
+
+::table
+building block | what it does
+ephemeral node | vanishes when its owner's session ends
+sequential node | the server appends a growing number to its name
+watch | a one-time message: “this has changed, look again”
+::
+
+::ask lease
+Build a lock from these. How do you make sure that a crashed owner does not keep it for ever?
+- With a timer in the client :: The client has crashed.
++ With an ephemeral node :: It goes when the session does.
+- With a second lock :: And who frees that?
+::
+
+## A queue without a stampede
+First attempt: everybody tries to create `/lock`. Whoever fails watches it. When it goes, a thousand clients run at once, and 999 in vain. The paper calls it the **herd effect**.
+
+Better: each creates an ephemeral, *sequential* node: `lock-0001`, `lock-0002` … The smallest number has the lock. Everyone else watches only **the one directly before**. When it goes, exactly one wakes up.
+
+::ask stampede
+`lock-0002` crashes while `lock-0001` still has the lock. `lock-0003` is woken. What must it do?
+- Take the lock, since the one just in front of it in the queue has gone :: 0001 still has it!
++ List the nodes again, see that it is not the smallest, and now watch `lock-0001` :: A watch says only *that* something has changed. You have to look yourself.
+- Nothing. It goes back to sleep until somebody wakes it again :: Then it would sleep for ever.
+::
+
+## Reading from anywhere
+All *writes* go through a leader and are ordered by its protocol, Zab. *Reads* are answered by whichever server you are connected to, from memory. This makes them many and fast. The price: they may be old.
+
+::note idea
+Two promises are enough for most purposes: all writes in one order, and each client's operations in the order it sent them. So “write the configuration, then set `ready`” is safe: whoever sees `ready` sees the configuration too.
+::
+::note assumption
+Far more reading than writing, between 2 to 1 and 100 to 1. Little data.
+::
+::note limit
+A client that has been paused may still believe it has the lock. Here too the node's version has to serve as a [fencing token](doc:leases).
+::
+::note today
+Hadoop, HBase and, for over a decade, Kafka depended on it. Kafka has since built in its own Raft and let ZooKeeper go. For new work, people often choose etcd, or the platform's own means.
+::
+
+::card stampede
+How does ZooKeeper's lock recipe avoid the herd effect?
+= Everyone queues with a numbered node and watches only the one directly before it.
+::
+::card consistency-models
+Which two ordering promises does ZooKeeper make?
+= All writes are in one order, and each client's requests are carried out in the order sent. Reads may be stale.
+::
+
+=== paper p-haystack
+needs: disks, edge
+title: Finding a Needle in Haystack
+short: Haystack
+source: haystack
+strand: 11
+level: 2
+min: 9
+from: p-gfs
+goal: Count disk accesses, and find that most are not for the data.
+---
+Facebook in 2010: 260 billion pictures, a million served each second at the peak. A CDN carries the popular ones. But people also click through their friends' pictures from years ago, and those are in no cache {haystack}.
+
+::ask page-cache
+Reading one old picture took several accesses to the disk. For *one* picture. What were the others for?
+- Error checking: the checksum was read before and after the picture :: No.
++ Finding it: directory, then the file's entry (inode), then the data :: Each means moving the arm. At first, with thousands of pictures in one directory, it was *more than ten*. After improvements, still three.
+- Reading all three copies, and comparing them with each other :: One is enough.
+::
+
+A file's entry holds owner, permissions, times. For a public photo that is all useless, and yet several hundred bytes for each of billions. It does not fit in memory. So it has to come from the disk.
+
+::note idea
+Do not store a photo as a file. Put many into **one large file** of about 100 GB, one behind the other. Keep only *id → place, size* in memory. Then every read costs **one** access.
+::
+
+::arch
+# One volume, one index in memory
+q client Photo 7 0,1
+ix mem id → place, 10 bytes 1,0
+v disk 100 GB file 2,1
+q -> ix -> v
+::
+
+Writing appends at the end. Changing appends a new version. Deleting sets a mark, and a later compaction leaves it out. You know this scheme by now: it is a log with an index.
+
+::num unit=GB tol=0.1 concept=estimation
+The index needs about 10 bytes for each picture. A machine holds 100 million. How many GB of memory?
+= 1
+100 million × 10 bytes. An inode in XFS, by comparison, takes 536 bytes according to the paper: over 50 GB.
+::
+
+## Results
+Compared with the network drives before: about four times as many reads for each terabyte, at 28% less cost.
+
+::ask cdn
+Facebook could simply have paid for more CDN. Why does that not solve it?
+- CDNs do not store pictures :: They do.
++ The long tail :: Millions of pictures that hardly anyone asks for, though *together* they are many requests. Each is a cache miss nearly every time. A cache lives off repetition.
+- It would be too slow :: For hits it is the fastest.
+::
+
+::note assumption
+Written once, read often, rarely deleted, never changed. The application knows where each picture is.
+::
+::note limit
+Three copies of everything, old or new. When most pictures had gone “warm”, Facebook moved them to f4 (2014), with erasure coding instead of copies.
+::
+::note today
+The same discovery comes back wherever there are many small things: SeaweedFS, which Covise uses for its object storage block, names this paper as its model. The question to take away: *how many accesses does one read really cost?*
+::
+
+::card page-cache
+What was Haystack's central observation?
+= Most disk accesses went to file metadata, not to pictures. Metadata small enough for memory leaves one access per read.
+::
+::card cdn
+Why does a CDN not help with the long tail?
+= Each item is requested so rarely that it is almost never in the cache.
+::
+
+=== paper p-kafka
+needs: log
+title: Kafka: a Distributed Messaging System for Log Processing
+short: Kafka
+source: kafka
+strand: 9
+level: 2
+min: 11
+goal: Make a broker fast by letting it do less.
+---
+LinkedIn wanted to collect every click, every search and every page view, both for reports at night and for live features. Message brokers of the time kept a record for each message of who had received it. With billions of messages, the bookkeeping was larger than the work {kafka}.
+
+::ask log
+What can a broker stop doing, if messages lie in a file in the order they came in?
++ Remember for each consumer which messages it has had :: One number is enough: “I have read as far as here”. And the *consumer* keeps it.
++ Delete messages as soon as they are read :: They go after some days, read or not.
+- Store messages, since consumers keep their own copies :: That remains its one real duty.
+::
+
+::note idea
+The broker is a file with an address. Everything clever moves to the edge. Because the reader remembers its place, it can also go *back*, and read everything again after a bug.
+::
+
+## Three reasons for the speed
+**In large pieces.** Producers send many messages at once. In the paper's test, one producer sent 50,000 messages a second singly, and 400,000 in groups of fifty.
+
+**No cache of its own.** Kafka writes to the file system and trusts the kernel's page cache. Reading just behind the writers nearly always comes from memory.
+
+**Without detour.** With `sendfile`, bytes go from the page cache straight to the network card, without being copied into the program and out again.
+
+::sim log
+
+::ask partition-order
+A topic has 4 partitions, and a group has 6 consumers. What do the other two do?
+- They take part of the load, so that each reads less :: A partition belongs to exactly one consumer of the group.
++ Nothing. They wait for one to fail :: This is why no coordination for each message is needed, and why you should choose the number of partitions generously.
+- They get a copy of all messages :: They would if they were in a different group.
+::
+
+## What it does not promise
+The paper says it plainly: at least once, and order only *within* a partition. And in 2011 also: no copies. If a broker died, its messages were gone. For clicks, that was good enough.
+
+::note assumption
+Losing a few clicks or seeing them twice does no harm. Consumers keep up, or at least do so within a few days.
+::
+::note limit
+Not for tasks which take different lengths of time and need an acknowledgement of their own: one slow message holds up everything behind it in the partition. A classic queue suits that better.
+::
+::note today
+Copies came with version 0.8, idempotent producers and transactions with 0.11, its own Raft instead of ZooKeeper later. The log has become the backbone of many companies, much larger than its inventors' goal.
+::
+
+::task partitioner
+
+::num unit=GB tol=0.06 concept=estimation
+20,000 messages a second, 500 bytes each, kept for 7 days, in 3 copies. How many *terabytes* of disk is that? Answer in GB.
+= 18144
+20,000 × 500 B = 10 MB/s. × 604,800 s = 6,048 GB. × 3 = 18,144 GB, about 18 TB.
+::
+
+::card log
+Who remembers how far a Kafka consumer has read, and what does that allow?
+= The consumer, as a single offset. So the broker has little to do, and the consumer can go back and read again.
+::
+::card partition-order
+Name three reasons why Kafka is fast.
+= Batching, sequential files in the kernel's page cache, and sending them to the network without copying through the program.
+::
+
+=== paper p-crdt
+needs: rumours
+title: Conflict-free Replicated Data Types
+short: CRDTs
+source: crdt
+strand: 10
+level: 3
+min: 11
+from: p-dynamo
+goal: Find the property that makes merging safe.
+---
+[Dynamo](doc:p-dynamo) handed conflicts to the application. Every team wrote its own merging, and deleted books came back to the basket. Shapiro and colleagues asked: can one tell in advance, by a *mathematical* property, that merging always works? {crdt}
+
+::ask crdt
+Two copies exchange their states: often, twice, in any order. What must “merge” be like, so that all are the same in the end?
++ The order must not matter: A with B is B with A :: Commutative.
++ Neither must the grouping :: Associative.
++ Merging again must change nothing :: Idempotent. Networks deliver twice.
+::
+
+Three rules you know from school, and `max` obeys all of them. So does the union of sets. Addition does not: adding twice gives something else.
+
+::note idea
+If states only ever *grow* in some sense, and merge takes the smallest state that contains both, then all copies that have seen the same updates are equal. No agreement, no waiting, no conflict. The paper calls it **strong eventual consistency**.
+::
+
+## A small cabinet
+**Growing counter.** Each copy has its own number. Merge: the larger one for each. **Up and down.** Two growing counters, one for plus and one for minus. **Growing set.** Merge: union.
+
+::task gcounter
+
+**A set with removing.** The difficult one. If you remove, the other copy still has it, and the union brings it back. So: each *adding* gets a unique mark. Removing means removing the marks *you have seen*.
+
+::seq Ann, Bo
+# Add wins
+Ann -> Bo: milk (mark a1)
+Ann -> Ann: remove milk: strikes out a1
+Bo -> Bo: add milk again (mark b1) | At the same time.
+Ann -> Bo: a1 is gone
+Bo -> Ann: b1 is there
+Ann -> Ann: milk, because of b1 | Ann never saw b1, so could not mean it.
+::
+
+::sim crdt
+
+::ask crdt
+Two people each write a word at the *same* place in a text, offline. A CRDT for text guarantees that both see the same afterwards. What does it not guarantee?
++ That it makes sense :: The words might be mixed letter by letter. Good algorithms work to avoid that, but “the same everywhere” and “what people meant” are different things.
+- That nothing is lost :: Both words are in it.
+- That it works without a server :: That is its strong point.
+::
+
+::note assumption
+Every update reaches every copy at some time. Nobody lies.
+::
+::note limit
+Marks and history take up space, and cleaning up needs, of all things, an agreement that everyone has seen them. Rules such as “never below zero” are out of reach: they need a decision beforehand.
+::
+::note today
+Redis Enterprise and Riak offer CRDTs, and libraries such as Yjs and Automerge make shared documents that work offline. Figma took over the ideas, but has a [server that decides](doc:c-collab) {figma}.
+::
+
+::card crdt
+Which three properties make a merge function safe?
+= Commutative, associative and idempotent.
+::
+::card crdt
+How can a CRDT set support removing?
+= Each add gets a unique mark. A remove only strikes out the marks it has seen, so a concurrent add survives.
+::

@@ -1,0 +1,471 @@
+=== case c-feed
+needs: precompute, queues
+title: The feed: write once, or gather each time?
+strand: 8
+level: 2
+min: 14
+teaches: fan-out, denormalisation, hot-partition
+goal: Build a home timeline, and rebuild it when a celebrity signs up.
+---
+You run a network on which people follow each other. Opening the app shows the newest posts of everyone you follow. You have 10 million daily users, and it has been up for two years.
+
+::clarify 3
+You may ask three questions before you design. Which are worth it?
++ How often is the feed opened, compared with posting? :: 1 :: 100 million openings a day, 5 million posts. 20 to 1.
++ How old may the feed be? :: 1 :: A few seconds do not matter to anyone.
++ How many followers do people have? :: 1 :: 200 on average. The largest account has 30 million.
+- Which programming language? :: 1 :: The team knows Python and Go. It changes nothing here.
+- Should the background be dark? :: 1 :: The designers are still arguing.
+::
+
+::num unit=requests/s tol=0.2 concept=estimation
+How many feed openings per second is that on average?
+= 1160
+100 million ÷ 86,400. At the peak three times as much, about 3,500.
+::
+
+## Two ways
+**Gather when reading**: fetch the newest from all 200 people, merge them. **Distribute when writing**: put each post into the lists of all followers, and reading is then a single access.
+
+::ask fan-out
+5 million posts a day, 200 followers each. Distributing gives a billion entries a day, 12,000 a second. Is that worth it?
++ Yes. Gathering would cost 1,160 × 200 = 232,000 reads a second, while people wait :: Distributing is twenty times less work, and it happens in the background.
+- No. Writing is always dearer than reading, and this is a billion writes :: One entry is. But look at how many there are of each.
+- It makes no difference: the same posts reach the same people :: Do the sums again.
+::
+
+::arch
+# Gather when reading
+u client Reader 0,1
+a server Feed service 1,1
+p db Posts, by author 2,1
+u -> a -> p
+# Distribute when writing
+w client Author 0,0
+s server Posts 1,0
+q queue New posts 2,0
+f worker Distributor 2,1
+t cache Timelines 1,2
+u client Reader 0,2
+w -> s -> q -> f -> t
+u -> t
+::
+
+::ask cost
+A timeline holds 800 post ids of 8 bytes. You have 100 million accounts, of which 10 million open the app daily. What do you keep in memory?
+- All 100 million, so that nobody ever has to wait: 640 GB :: 640 GB, and most of it for people who never look.
++ Only the active ones: 64 GB :: For others, build it when they come back. And ids only, not the posts. The text is fetched once from a cache for all readers.
+- Nothing: read them from the database each time :: Then you gather again.
+::
+
+## Then a star signs up
+A singer with 30 million followers posts a picture.
+
+::ask hot-partition
+What happens in your design?
+- Nothing special: it is one post, as for everyone else :: 30 million entries for one post.
++ The distributor works on it for minutes :: Everybody else's posts wait behind it. At 100,000 entries a second: five minutes. Some fans get the picture four minutes after others, and answer to a post which others do not see yet.
+- The database falls over under the load :: It is the queue that suffers first.
+::
+
+::write
+Suggest a solution that treats this account differently from ordinary ones. What must happen when reading?
+- Do not distribute for accounts above, say, 100,000 followers
+- When opening the feed: take the finished timeline, and gather from the *few* celebrities this person follows
+- Those few posts are in a cache, as everyone wants them
+- Merge both by time, and decide what happens when an account crosses the limit
+::
+
+::note idea
+This mixture is what Twitter described in 2012: timelines in Redis, distributed when posting, with the accounts of the most-followed people merged in when read {twitter}.
+::
+
+## The requirements change
+**“Sort by what interests people, not by time.”** Now the timeline is only a list of *candidates*. A second stage sorts it when opened. You know this from [YouTube](doc:p-ytrec).
+
+**“A deleted post must disappear at once.”**
+
+::ask invalidation
+Its id is in 200 lists. What do you do?
+- Search all 200 lists for the id and take it out of each, then confirm :: Twice the work, and slow.
++ Leave it. When showing it, look up the post, find it deleted, and leave it out :: The lists hold only ids, so the truth is in one place. It is the reason why you did not copy the text.
+- Delete the affected timelines completely, so that they are built anew :: Costly.
+::
+
+**A region fails.** Timelines are derived data. If they are gone, build them anew from posts and followers, those of active people first. That is why they may live in memory.
+
+::note covise
+In Covise, a post goes to Kafka via an outbox, a **Read model** builds the feed from it, and Redis sits in front. The interview question *news feed* asks exactly this.
+::
+
+::card fan-out
+Fan-out on write or on read: which, and when?
+= On write when reads far outnumber posts and authors have few followers. On read for accounts with very many followers. Large systems mix them.
+::
+
+=== case c-video
+needs: edge, queues
+title: Two hours of film, on every screen
+strand: 8
+level: 2
+min: 13
+teaches: cdn, message-queue, http-caching
+goal: Move enormous files to millions of people without a central river.
+---
+You start a video platform. Creators upload, and everybody watches, on television and on the train.
+
+::num unit=Gbit/s tol=0.1 concept=bandwidth
+At nine in the evening 200,000 people watch at 5 Mbit/s each. How much is that?
+= 1000
+A terabit a second. One strong server sends perhaps 50 Gbit/s. So this is not a question about servers, but about *where from*.
+::
+
+## Upload
+::ask message-queue
+A creator sends a 10 GB file. It has to be converted into eight sizes, which takes half an hour. What does the upload request do?
+- Convert it straight away, show a progress bar, and answer when all sizes are ready :: Half an hour of waiting, and if the connection breaks, again from the start.
++ Take the file *directly into object storage* in pieces, put a job into a queue and answer at once :: The service hands out a signed address and never touches the bytes. Pieces that were lost are repeated one by one.
+- Refuse files above a certain size, so that conversion fits into one request :: That would be a short-lived platform.
+::
+
+Conversion can be divided: cut the film into pieces of a few seconds, convert 1,000 of them on 100 machines, join them together. If one machine dies, only its piece is missing.
+
+::arch
+# From the creator to the pieces
+c client Creator 0,0
+api server API 1,0
+s disk Object storage 0,1
+q queue Jobs 1,1
+w worker Converters 2,1
+d disk Pieces × 8 sizes 2,2
+c -> api -> q -> w -> d
+c -> s
+# And to the viewer
+v client Viewer 0,2
+e cdn CDN nearby 1,2
+d disk Pieces × 8 sizes 2,2
+api server API 0,0.6
+v -> api
+v -> e -> d
+::
+
+## Watching
+The player first loads a small list: the film in pieces of a few seconds, each in eight qualities. Then it fetches one piece after another with ordinary HTTP.
+
+::ask http-caching
+Why many small files over plain HTTP, rather than one constant stream?
++ Each piece never changes, so every cache in the world can hold it :: No special servers needed.
++ The player can change quality with each piece when the train enters a tunnel :: The *client* decides, as only it knows its line.
+- HTTP is quicker than any protocol made specially for video :: It is not. It is *everywhere*.
+::
+
+::ask hit-rate
+A CDN location has room for 5% of your films. Can that work?
+- No, 95% of the films are missing there :: You are counting films, not requests.
++ Yes, if these 5% make up most of what is watched :: Viewing is very uneven. Netflix goes further: it *knows* tonight's favourites and fills its boxes at night, inside the internet providers' own buildings {openconnect}.
+- Only with more memory :: Disk is enough here.
+::
+
+## The requirements change
+**Live.** A final, and three million people watch the same piece at the same moment, just after it came into being. It is in no cache.
+
+::ask stampede
+What protects the origin?
+- A larger origin, with enough servers for the start of the match :: Three million at once?
++ Merging: each cache asks only once and lets the others wait :: And a layer between: many small caches ask a few large ones. Three million become a few thousand, then a few dozen.
+- A longer time to live for each piece in the cache :: The piece is new; nobody has it yet.
+::
+
+And each piece adds delay: with 4-second pieces, and three in the buffer, the neighbours cheer 12 seconds before you do. Shorter pieces are quicker, and cost more requests.
+
+::write
+The bill comes: 80% of it is traffic. Name four ways to lower it, from the simplest to the most drastic.
+- Better compression for what is watched most. More computing once, fewer bytes a million times
+- Do not send 4K to a phone's screen
+- Compare several CDNs, buy in advance, use the cheaper one
+- Peering or your own boxes at providers, from a certain size on
+- Move old, rarely seen films to cheaper storage and keep fewer sizes of them
+::
+
+::card cdn
+Why is video cut into small files and served over HTTP?
+= Immutable pieces can be cached everywhere, and the player can switch quality at each one.
+::
+
+=== case c-chat
+needs: push, log
+title: Messages that arrive
+strand: 9
+level: 3
+min: 14
+teaches: realtime, partition-order, hot-partition
+goal: Keep a million lines open, and lose nothing.
+---
+A messenger: conversations between two, groups up to 100,000, phones that go underground and come back.
+
+::clarify 3
+Three questions before you draw.
++ Must messages arrive in order? :: 1 :: Within a conversation, yes. Between conversations it does not matter.
++ What happens if someone is offline? :: 1 :: On return they get everything, on all their devices.
++ How many are connected at once? :: 1 :: One million at the peak.
+- Which emojis? :: 1 :: All of them.
+- Does it have to be PostgreSQL? :: 1 :: “Use whatever works.”
+::
+
+## The line
+::ask realtime
+A million people wait for messages. How do these reach them?
+- Every phone asks once a second whether there is news :: A million requests a second, and nearly all get “nothing new”.
++ An open WebSocket for each phone :: One message costs only that message. A machine keeps perhaps 50,000 to 100,000 open lines, so you need 10 to 20.
+- By email, with a link to the conversation :: Slow, and in the wrong place.
+::
+
+::ask stateless
+Ann is connected to machine 3, Bo to machine 11. Ann writes to Bo. How does machine 3 know where Bo is?
++ A directory in Redis: Bo → machine 11, with a short expiry :: Or each machine subscribes to the conversations of its people, and a broker distributes. Both are common.
+- It asks all twenty machines each time, and one answers :: Works with three machines, and not with a hundred.
+- Friends are always placed on the same machine :: That would be a large machine.
+::
+
+::seq Ann, Server 3, Store, Server 11, Bo
+# Save first, then deliver
+Ann -> Server 3: “hi”, id a7 | The phone chose the id.
+Server 3 -> Store: append to conversation 9
+Store -> Server 3: number 512
+Server 3 -> Ann: a7 is number 512 ✓
+Server 3 -> Server 11: conversation 9 has something new
+Server 11 -> Bo: 512: “hi”
+Bo -> Server 11: I have everything up to 512 ✓✓
+::
+
+::ask idempotency
+Ann's phone gets no answer in the tunnel and sends “hi” again. What stops it from appearing twice?
+- The order :: It would only be there twice in the right order.
++ The id a7, chosen by the phone :: The store knows it already and answers with 512 again.
+- Nothing. Users understand :: Not with “I have transferred the money”.
+::
+
+::note idea
+The open line is only a *hint* that something is new. The truth is the numbered list in the store. Whoever comes back says “I have up to 498” and gets the rest. So a lost push costs nothing.
+::
+
+## Where do a trillion messages live?
+::ask shard-key
+You split by conversation, so each one lies together in order. What goes wrong with a large public group?
+- Nothing. A conversation is read together, so it should lie together :: Look at its size after five years.
++ One conversation grows without end, on one machine :: Discord therefore uses *(channel, time window)* as the key: a new partition every so often {discord}.
+- The messages get out of order as soon as many people write :: It stays within the window.
+::
+
+Discord moved from MongoDB to Cassandra to ScyllaDB. When everybody was mentioned in a large channel, thousands asked for the same messages at once: a hot partition. They put a service in between that turns many equal requests into one {discord}.
+
+## Then the ground shakes
+**A server with 80,000 lines is restarted.** All 80,000 reconnect at the same moment, and each first asks for what it missed.
+
+::ask backoff-jitter
+What do you need?
+- More servers in reserve for the moment of the restart :: It helps. But the wave itself comes from the clients.
++ Clients wait for a random time, longer and longer :: Servers let people go gradually before a restart. One wave becomes a trickle.
+- No more restarts while people are online :: Security updates see that differently.
+::
+
+**A group with 100,000 members.** One message, 100,000 deliveries. For large groups, send only “there is something new”, and only to those who have the group open.
+
+::write
+“Show who is online.” It sounds small. Estimate it for a million connected people with 200 contacts each, and suggest something cheaper.
+- Every coming and going would be up to 200 messages. With 1,000 changes a second that is 200,000 a second
+- Phones lose contact constantly, so wait half a minute before saying “offline”
+- Ask only for the people who are visible on the screen
+- It may be out of date. Do not store it on disk
+::
+
+::card realtime
+In a messenger, what is the open connection for, and what is the truth?
+= The connection only signals news quickly. The truth is a numbered list in the store, from which a client fetches what it is missing.
+::
+
+=== case c-search
+needs: search, tail
+title: Search across everything
+strand: 4
+level: 2
+min: 12
+teaches: inverted-index, scatter-gather, tail-latency
+goal: Make 45 million repositories searchable without reading them.
+---
+You want people to search all public code. All of it. `grep` does it for one project in a moment.
+
+::ask inverted-index
+Why not `grep` on more machines?
+- grep cannot deal with source code :: It does it well.
++ It reads *everything* for every query :: GitHub did the sum for 115 TB: even on 2,048 cores one single query would take 96 seconds, and then you have one user {ghsearch}.
+- Its results are too inexact for programmers :: It is as exact as can be.
+::
+
+So turn the work round: read once beforehand, and write down for each piece of text where it occurs.
+
+::task inverted-index
+
+## Code is not prose
+::ask inverted-index
+In a text you search for words. In code, people look for `->user_id =`. What do you put into the index?
+- Words, as in any other search engine, split at spaces and signs :: Where does a word begin in `->user_id`?
++ All pieces of three characters: `->u`, `>us`, `use`, `ser` … :: Every document with the search text must contain all its *trigrams*. That gives few candidates, and only those are read. GitHub's own engine, Blackbird, builds on this idea and refines it.
+- Every line of code as a whole, exactly as it stands :: Then you only find whole lines.
+::
+
+## Divide it
+::ask shard-key
+By what do you divide the index over machines?
+- By repository, so that what belongs together lies together :: Some are gigantic, and popular ones make their machine hot.
++ By the *content* of the file, a hash of it :: Evenly spread, and one more gift: the same file in 10,000 copies of a project is stored **once**. GitHub does so {ghsearch}.
+- By programming language, since people filter by it :: A machine for JavaScript would be sorry.
+::
+
+::arch
+# A query
+u client You 0,1
+q server Query service 1,1
+s1 search Shard 1 2,0
+s2 search Shard 2 2,1
+s3 search Shard n 2,2
+u -> q
+q -> s1
+q -> s2
+q -> s3
+# And how the index grows
+g db Git 0,1
+k log Changes (Kafka) 1,1
+c worker Crawlers 1,2
+s1 search Shard 1 2,0
+s2 search Shard 2 2,1
+s3 search Shard n 2,2
+g -> k -> c
+c -> s1
+c -> s2
+c -> s3
+::
+
+Every query goes to all shards. You know the price from [The Tail at Scale](doc:p-tail).
+
+::ask degradation
+One of 32 shards does not answer in time. What do you show?
+- An error, since the result would be incomplete :: 31 of 32 had something to say.
++ What you have, with a small note :: For *search*, nearly everything right now is better than everything later. For an account balance it would be the reverse.
+- Nothing yet. Wait until all have answered :: How long?
+::
+
+## Freshness
+::write
+Someone pushes a change. How does it get into the index, and how do you handle that sorted files in the index never change?
+- An event for each push, in a log, so that indexing can catch up after a failure
+- Compare with what is already there: only new contents need work
+- New documents go into a small, new part of the index. In the background, small parts are merged, as in an LSM-tree
+- A deleted document is marked and filtered out of results
+- Measure the age: how long from push to found?
+::
+
+**The requirement changes: private repositories.** Results must never contain what this person may not see. Filtering *after* the search is a trap: of ten hits nine disappear, and the counter still says 4,000. So the permission goes into the query itself.
+
+::ask least-privilege
+A search result shows “3 more hits in repositories you cannot access”. Harmless?
+- Yes. It shows a number and neither names nor content :: Try names of secret projects as a query.
++ No. Whoever tries words learns what exists :: Counting, suggestions and response times can give things away too.
+- Only administrators should see such a line :: Everyone could ask.
+::
+
+::card inverted-index
+Why index trigrams for code search?
+= Any text containing the query must contain all its three-character pieces. That narrows billions of files to a few candidates, even for symbols and parts of words.
+::
+
+=== case c-shop
+needs: races, cache
+title: 500 pairs of shoes, 100,000 people
+strand: 5
+level: 2
+min: 13
+teaches: race-condition, load-shedding, caching
+goal: Sell exactly as many as there are, under any pressure.
+---
+Friday, ten o'clock: 500 pairs of a special shoe go on sale. 100,000 people have the page open. Last time you sold 612 pairs, and the rest got an apology.
+
+::ask race-condition
+How can a shop sell 612 of 500?
+- Somebody miscounted when the goods came in, and nobody noticed it until the sale :: The computer did, in a way.
++ Many read “1 left” at the same time, and each went ahead :: Reading, checking and writing were three steps. See [the last ticket](task:bug-tickets).
+- The number of shoes in the warehouse was wrong before the sale even began :: Not this time.
+::
+
+::code sql
+UPDATE stock SET left = left - 1
+ WHERE product = 42 AND left > 0;
+-- changed one row? yours. none? sold out.
+::
+
+Correct. And now 100,000 people do it at once, on a single row.
+
+::num unit=seconds tol=0.1 concept=locking
+Each purchase locks this row for 5 ms. How many *seconds* until 100,000 attempts have been worked through, one after the other?
+= 500
+Over eight minutes. The first 500 succeed in 2.5 seconds, and the rest of the time you say “sold out” in the most expensive way there is.
+::
+
+::ask load-shedding
+What do you do with the other 99,500?
++ Let only as many through to the database as could possibly succeed :: The rest hear “sold out” from memory. A counter in Redis lets, say, 1,000 pass. It may be somewhat wrong, since the database has the last word.
+- A stronger database :: One row stays one row.
+- Give everybody a place in a queue and let them all try :: The same work, only later.
+::
+
+::arch
+# The way to the shoe
+u client 100,000 0,1
+cdn cdn Page from the CDN 0,0
+g gateway Gateway: limits 1,1
+c cache Counter: 1,000 pass 1,0
+s server Orders 2,1
+d db Stock 2,2
+u -> cdn
+u -> g -> c
+g -> s -> d
+::
+
+::ask cdn
+What about the product page itself, which everyone reloads every second?
+- Always fresh from the database :: 100,000 a second, for nearly the same page.
++ From the CDN, kept for a second or two :: Then the origin sees *one* request a second for each location. Only the button asks for the truth.
+- Switch it off :: People will find it.
+::
+
+## Reserving
+Paying takes a minute. When does the shoe belong to someone?
+
+::ask saga
+What is best for both sides?
+- When they pay :: Then someone types in their card number and hears “gone”.
+- When they put it in the basket :: Then baskets block everything for hours.
++ When they press “buy” :: Reserved for ten minutes, and free again if no payment comes. The reservation needs an end which does *not* rely on the program that made it.
+::
+
+::write
+The payment provider answers after 30 seconds, when the reservation has just expired and the shoe has gone to someone else. What do you do? Write the rules.
+- Reservations live a little longer in reality than the page shows
+- When starting the payment, extend the reservation
+- If it does happen, refund automatically and say so honestly
+- Money and shoes each have a state. A nightly comparison finds pairs that do not match
+::
+
+## The requirements change
+**Bots.** Half of the 500 pairs went to programs. A limit for each account, a waiting room with a *draw* rather than “who is first”, and more checks for suspicious ones. A technical race is always won by machines.
+
+**The normal shop must go on.** Someone wants to buy socks. So the sale gets its own service, pool and limits: a [bulkhead](doc:breakers).
+
+::card locking
+Why is a single hot row a limit, even with a correct atomic update?
+= Updates to one row happen one after another. Throughput is at most one divided by the time the lock is held.
+::
+::card load-shedding
+How do you protect the stock table in a flash sale?
+= Let only slightly more requests through than there are items, and answer the rest from memory.
+::

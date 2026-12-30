@@ -1,0 +1,388 @@
+=== lesson api
+title: A URL is a promise
+strand: 6
+min: 9
+teaches: rest, pagination, api-evolution
+goal: Design an interface that you can still live with in three years.
+---
+The moment someone else calls your API, it stops being code and becomes a contract. You can rewrite everything behind it in a weekend. The contract you cannot, because half of the other side is on phones that have not updated since spring.
+
+::code http
+GET    /orders?status=open     list
+POST   /orders                 create
+GET    /orders/9001            read one
+PATCH  /orders/9001            change a part
+POST   /orders/9001/refunds    an action, named as a thing you create
+::
+
+Names are things, and methods are what you do to them. When an action does not fit, turn it into a thing: not `/refundOrder`, but a *refund* you create. It then has an id, a status and a history.
+
+## Ten thousand orders
+
+::ask pagination
+A list is served in pages with `LIMIT 50 OFFSET 100000`. What goes wrong?
++ The database reads and throws away 100,000 rows to give you 50 :: Each page is slower than the last.
++ If a new order arrives while someone is reading, an item appears twice :: Everything shifted by one, so the last of page 1 is now the first of page 2.
+- Users cannot jump straight to page 7 with this kind of query :: That is the one thing offsets are good at.
+::
+
+::code sql
+-- “After the last one you saw.” Always the same speed.
+SELECT * FROM orders WHERE (created_at, id) < ($1, $2) ORDER BY created_at DESC, id DESC LIMIT 50;
+::
+
+This is a **cursor**. Give it to clients as an opaque token, so that you may change what is inside. The `id` is there because two orders can share a timestamp.
+
+## Changing your mind
+
+::ask api-evolution
+Which of these changes breaks nobody?
++ A new optional field in the answer :: Provided that clients ignore what they do not know, which you should say from day one.
+- Renaming `name` to `full_name` :: Every client that reads `name` now reads nothing.
+- Making an optional input required :: Old clients do not send it.
+- Returning amounts in cents instead of euros, under the same name :: The worst kind. Nothing fails, and everything is wrong by a hundred.
+::
+
+If you must break something, run both versions side by side, measure who still uses the old one, tell them, and only then remove it. Whether the version belongs in the path or in a header is a matter of taste that people enjoy arguing about.
+
+::note debate
+REST, gRPC or GraphQL? REST is easiest to call, cache and debug. gRPC gives typed contracts and streaming between your own services. GraphQL lets varied clients ask for exactly what they need, and moves the difficulty into the server. Pick for who is calling.
+::
+
+::task cursor
+
+::card pagination
+Two faults of OFFSET pagination?
+= It gets slower with depth, and items shift between pages when the list changes. A cursor avoids both.
+::
+::card api-evolution
+Which API changes are safe?
+= Adding optional things. Removing, renaming, requiring or changing a meaning breaks somebody.
+::
+::card rest
+An action does not fit GET/POST/PUT/DELETE on a thing. What do you do?
+= Make the action a thing: create a refund, a transfer, an export. It gets an id and a status.
+::
+
+=== lesson idempotent
+title: Safe to send twice
+strand: 6
+min: 9
+teaches: idempotency
+needs: tcp
+goal: Make “I don't know if it worked” harmless.
+---
+You pay for a train ticket in a tunnel. The spinner turns. An error. Did it go through? You press *Pay* again. Somewhere, an engineer decided whether you now own two tickets.
+
+The server cannot prevent lost answers. It can make repeating safe. That is **idempotency**: doing it twice leaves the same result as doing it once.
+
+::ask idempotency
+Which operations are idempotent by nature?
++ Set the address to “12 Elm Street” :: Twice is the same as once.
+- Add €10 to the balance :: Twice adds 20.
++ Delete message 77 :: Gone is gone.
+- Append a line to a file :: Two lines.
+::
+
+For the others, the *client* invents a unique key for each intention and sends it along, the same key every time it tries again. Stripe's API made this well known {stripe}.
+
+::seq App, Server, Database
+# One intention, two attempts, one charge
+App -> Server: pay €20, key k1
+Server -> Database: insert k1; charge; save the answer | All in one transaction.
+Server -x App: 200 OK | The answer is lost in the tunnel.
+App -> Server: pay €20, key k1 | The same key, because it is the same intention.
+Server -> Database: insert k1
+Database -> Server: already there, with its answer
+Server -> App: 200 OK, the first answer again
+::
+
+::ask idempotency
+A server handles keys like this: look up the key; if it is absent, charge; then store the key. What is wrong?
++ Two copies arriving together both find nothing, and both charge :: Check, then act. Insert the key *first* and let the unique constraint stop the second.
++ A crash after charging and before storing leads to a second charge :: Key and charge must be saved together, in one transaction.
+- The keys take up more and more space, until the database is full of them :: Expire them after a day or so.
+::
+
+What if the charge happens at another company? Then one transaction cannot cover both. You store the intention first, call the partner **with its own idempotency key**, then store the outcome. If you crash in the middle, a job finds the unfinished intention and asks the partner what became of it.
+
+::ask idempotency
+The same key arrives with a *different* amount. What should the server do?
+- Charge the new amount :: Then the key means nothing.
+- Return the first answer :: It hides a bug in the client, and the user believes something false.
++ Refuse it with an error :: The key was used for a different request. Someone's code is wrong, and now they will know.
+::
+
+::note covise
+Switch on **Idempotency keys** on a FastAPI service with Postgres and read `gen/idempotency.py`. Keys belong to the logged-in user, so nobody can fetch another's saved answer by guessing one.
+::
+
+::task idempotency-store
+
+::card idempotency
+Who invents the idempotency key, and when does it change?
+= The client, one for each intention. Every retry of the same intention sends the same key.
+::
+::card idempotency
+“Look up the key, then charge, then store the key.” Name the two bugs.
+= Two at once both find nothing, and a crash before storing charges again. Insert first, in the same transaction as the effect.
+::
+
+=== lesson push
+title: Stop asking. I'll tell you
+strand: 6
+min: 8
+teaches: realtime
+needs: connections, http
+goal: Choose how a server gets to speak first.
+---
+A page shows when your parcel moves. The simplest way: ask every five seconds. A hundred thousand people have the page open.
+
+::num unit="requests per second" tol=0.05 concept=realtime
+How many requests per second does that make?
+= 20000
+100,000 ÷ 5 = 20,000 a second, nearly all answered with “nothing new”.
+::
+
+There are four steps from there:
+
+::table
+way | how | good for
+polling | ask on a timer | few users, slow changes, no fuss
+long polling | ask, and the server answers only when there is news | old networks and proxies
+server-sent events | one answer that never ends, server to client | feeds, progress, tokens of an AI answer
+WebSocket | a two-way line | chat, games, shared editing
+::
+
+::ask realtime
+A dashboard shows prices that change ten times a second. Clients never send anything. Which fits best?
+- WebSocket, since it is the most capable :: It works. You also take on your own message format, reconnecting and proxies that do not expect it.
++ Server-sent events :: One direction, plain HTTP, and browsers reconnect by themselves and say which event they saw last.
+- Polling ten times a second :: Most of the work would be headers.
+::
+
+## The hard part is not the protocol
+
+A WebSocket is state. Ann is connected to server 3, Bo to server 7. Bo writes to Ann.
+
+::arch
+# Bo's server does not know Ann.
+gw nginx 1,0 gateway
+s3 websocket-service 0.3,1 ws 3: Ann
+s7 websocket-service 1.7,1 ws 7: Bo
+gw -> s3
+gw -> s7
+# A channel between them. Server 7 publishes, server 3 is listening for Ann.
+gw nginx 1,0 gateway
+s3 websocket-service 0.3,1 ws 3: Ann
+s7 websocket-service 1.7,1 ws 7: Bo
+bus redis 1,2 pub/sub
+gw -> s3 -> bus
+gw -> s7 -> bus
+::
+
+And if Ann is offline, publishing reaches nobody. So the message is **stored first**, then announced. When Ann returns, the phone asks for everything after the last id it has. The push is a hint. The store is the truth.
+
+::ask realtime
+You deploy a new version. All 200,000 WebSocket connections drop at the same moment. What happens next?
+- Clients notice it and connect again within a second, as they were built to do, and all is well :: Together, within a second.
++ 200,000 clients reconnect at once, each with TLS, a login check and a catch-up query :: It is a crowd of your own making. Close connections gradually, and have clients wait a random moment first.
+- They stay disconnected until people open the app again :: Any decent client tries again.
+::
+
+::note covise
+The **WebSocket service** block connects to Redis for exactly this. Draw two replicas without it and the design review explains what goes wrong.
+::
+
+::card realtime
+Clients on different WebSocket servers want to talk. What do you need?
+= A shared channel between the servers, such as Redis pub/sub, and a store for those who are offline.
+::
+::card realtime
+When are server-sent events a better choice than WebSockets?
+= When only the server speaks. They are plain HTTP and reconnect by themselves.
+::
+
+=== lesson limits
+title: “No” is an answer
+strand: 6
+min: 8
+teaches: rate-limiting, token-bucket
+goal: Refuse fairly, cheaply and clearly.
+---
+A partner's script has a bug and calls you 4,000 times a second. It has done nothing illegal. It is just using everything, and all your other customers are waiting.
+
+::sim bucket
+
+The **token bucket** makes two promises at once. A burst up to the bucket's size is fine, since people click in bursts. Over time nobody gets more than the refill. Alternatives are simple to describe: a **fixed window** counts per minute, and lets twice the limit through around the turn of the minute. A **sliding window** repairs that with a bit more bookkeeping.
+
+::num unit=requests tol=0.02 concept=token-bucket
+A bucket holds 200 tokens and refills at 100 per second. A client that was silent sends as fast as it can for 3 seconds. How many get through?
+= 500
+200 at once plus 3 × 100 = 500. These are the defaults of Covise's gateway, 100 a second with a burst of 200.
+::
+
+::ask rate-limiting
+You limit by IP address. Who suffers without having done anything?
++ An office or a mobile network where thousands share one address :: To you they look like one very busy client.
+- People with a slow connection, whose requests take longer than others :: They send less.
++ Your partner's server, which calls on behalf of all its customers :: That is the situation in Covise's front-door challenge.
+::
+
+Limit by what you mean: a user, an API key, an account. By address only where nobody has signed in yet, as with a login page.
+
+## Where does the count live?
+
+Ten gateways each keep their own count. A limit of 100 is now anywhere up to 1,000. Keep it in Redis and the count is right, at the price of a call for each request, and a question: if Redis is down, do you let everyone in or no one?
+
+::ask rate-limiting
+Redis, which holds the counters, stops. What do most public APIs choose?
+- Refuse everything until it is back, to be on the safe side :: A helper has now taken down the product.
++ Let requests through for now, perhaps with a rough local limit :: The limiter exists to protect the service. It should not be what takes it down. For a password login you may well decide the other way.
+- Keep asking Redis on each request, and wait for its answer :: Then its timeout becomes your latency.
+::
+
+Tell the refused what to do: status **429**, and `Retry-After`. A client that knows when to return does not hammer.
+
+::task token-bucket
+::mission front-door
+::mission their-limit
+
+::card token-bucket
+What do the two numbers of a token bucket control?
+= The size sets the largest burst. The refill sets the lasting rate.
+::
+::card rate-limiting
+The shared store for rate-limit counters is down. What do you usually do?
+= Let traffic through with a rough local limit. The limiter should not become the outage.
+::
+::card rate-limiting
+Why is limiting by IP address a blunt tool?
+= Many users can share one address, and one user can have many.
+::
+
+=== lesson identity
+title: Who are you, and may you?
+strand: 6
+min: 10
+teaches: authn-authz, tokens-sessions, password-hashing
+goal: Keep two questions apart that are constantly mixed up.
+---
+You log in to your bank and look at `/accounts/4711`. Out of curiosity you change the address to `/accounts/4712`. A stranger's balance appears.
+
+::ask authn-authz
+What failed?
+- Authentication. You were not who you claimed :: The bank knew perfectly well who you were.
++ Authorisation :: It never asked whether this account is yours. The most common serious flaw in web APIs. OWASP lists broken access control first.
+- Encryption :: The line was private. The wrong thing was sent over it.
+::
+
+**Authentication**: who are you? Once, at the door. **Authorisation**: may you do this, to this thing? On *every* request, on the server, for the particular object.
+
+::code python
+order = await session.get(Order, order_id)
+if order is None or order.owner_id != user.id:
+    raise HTTPException(404)      # not 403: do not confirm that it exists
+::
+
+## The ticket you carry
+
+HTTP forgets you after each request, so you bring proof every time. There are two kinds.
+
+A **session**: a random id, which the server looks up. Log someone out and it is dead at once. A **signed token** such as a JWT: it says “user 7, admin, until 14:00” and carries a signature. Any service can check it without asking anyone.
+
+::ask tokens-sessions
+An employee is dismissed at 10:00. Their token is valid until 14:00. What can you do?
+- Delete the token on the server, so that it is no longer valid from this moment :: It is not on the server. That was the point.
++ Keep a list of revoked tokens and check it, or make tokens short-lived :: The first brings back the lookup you wanted to avoid. So common practice is a token for some minutes, plus a long-lived refresh token that *is* looked up.
+- Change the employee's password, and end all of their sessions with it :: The token never looks at it.
+::
+
+::note covise
+Covise's login offers `jwt-secret`, where your own service issues tokens, and `jwt-jwks`, where an identity provider does and Covise checks its public keys. Its guide says plainly that a token cannot be revoked before it expires, so keep the lifetime short.
+::
+
+## Never store a password
+
+Store a hash that is slow *on purpose*, with a random salt for each user. Argon2id, scrypt and bcrypt are made for it.
+
+::num unit=years tol=0.15 concept=password-hashing
+A stolen table, and a machine that tries 10 billion SHA-256 guesses per second. With a hash made to take 0.1 s per guess and 1,000 cores, it manages 10,000. A password space takes 1 hour with SHA-256. How many years with the slow hash?
+= 114
+A million times slower: a million hours, about 114 years. The user logging in waits a tenth of a second and notices nothing.
+::
+
+::card authn-authz
+A user changes an id in the URL and sees someone else's data. Which check was missing?
+= Authorisation for that object. Being logged in is not enough.
+::
+::card tokens-sessions
+What is the main drawback of a signed token compared with a session?
+= It cannot be revoked before it expires, unless you add a lookup again.
+::
+::card password-hashing
+Why must password hashing be slow?
+= A thief with the stolen table tries billions of guesses. Slowness costs the user nothing and the thief everything.
+::
+
+=== lesson attacks
+title: Think like the other side
+strand: 6
+min: 9
+teaches: injection, least-privilege
+goal: Look at your design and ask what it lets a stranger do.
+---
+::code python
+db.execute(f"SELECT * FROM users WHERE email = '{email}'")
+::
+
+Somebody enters `' OR '1'='1` as their email address. The database receives a different question from the one you wrote.
+
+::ask injection
+What is the reliable cure?
+- Remove quotes and suspicious words from the input :: Clever people have beaten such filters for thirty years. And Mr O'Brien cannot sign up.
++ Send the query and the value separately, as a parameter :: Then the value can never be read as code, whatever it contains.
+- Check on the web page that it is an email address :: Attackers do not use your web page.
+::
+
+SQL is only the oldest case. Input that ends up in a shell command, in HTML, in a file path or in a URL has the same flaw: **data being read as instructions**. Language models added a new one, prompt injection, for which no complete cure exists. So what a model may *do* has to be limited, whatever it reads.
+
+## The server that fetches things
+
+Your app shows previews of links that users paste. Your server fetches them. A user pastes `http://169.254.169.254/latest/meta-data/`.
+
+::ask least-privilege
+What is that?
+- A broken link that leads nowhere, and does no harm :: It works very well, from inside.
++ An address that on many clouds hands out the machine's own credentials :: The attacker cannot reach it, but your server can, and it fetches on request. This is server-side request forgery.
+- A test address left over from development, which should have been removed :: Unfortunately not.
+::
+
+Block internal addresses, after resolving the name and again on every redirect. Better, let the fetcher run in a place from which nothing internal is reachable. A new version of that cloud service also demands a special header, which stops the simple form.
+
+## Smaller doors
+
+Assume that one part *will* be broken into. What does the thief get? If the image resizer holds the keys to the customer database: everything.
+
+::write
+Choose one: a photo-sharing site, a hospital's booking system, or a system you work on. What does it hold that someone wants? How would they get in? What limits the damage once they are in?
+- What is worth taking: personal data, money, computing power, or simply being able to break it
+- The ways in: input, stolen passwords, a dependency, an open admin page, an employee
+- Checks on every object at the server, not only on the page
+- Separate, small permissions for each service and each person
+- How you would notice: logs of refused requests, unusual exports
+- Tested backups that an intruder cannot delete
+::
+
+::note covise
+Generated services run as a non-root user on a read-only file system. Only the gateway is reachable from outside, and queries go through SQLAlchemy with parameters. HTTPS, real secrets, backups and dependency checks remain your job, and the security guide says so.
+::
+
+::card injection
+What do SQL injection, cross-site scripting and prompt injection have in common?
+= Data is read as instructions. Keep the two apart instead of filtering.
+::
+::card least-privilege
+Assume a service is broken into. What decides how bad it is?
+= What that service was allowed to do. Give each only what it needs.
+::

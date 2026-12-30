@@ -1,0 +1,711 @@
+=== interview v-shortener
+needs: cache, ids
+title: A URL shortener (from Covise)
+strand: 3
+level: 1
+min: 20
+goal: The classic first one. Finish it cleanly.
+teaches: caching, unique-ids
+---
+“Design a service like bit.ly. People create short links, and whoever opens one is redirected.”
+
+::clarify 3
+Ask before you draw.
++ How many links and how many openings? :: 1 :: 100 million new links a month. Openings: a hundred times as many, peaks at three times the average.
++ Do links ever expire? :: 1 :: Never.
++ How quick must a redirect be? :: 1 :: Under 50 ms.
+- Which cloud? :: 1 :: “You choose.”
+- What does the front page look like? :: 1 :: “Let's leave that out.”
+::
+
+::num unit=redirects/s tol=0.2 concept=estimation
+100 million a month, and a hundred times as many openings. How many openings a second on average?
+= 3860
+100 million ÷ 2.6 million seconds ≈ 39 new ones a second. Times 100.
+::
+
+::write
+“Sketch it.” Say the parts aloud, in the order a request goes through them, both for creating and for opening.
+- Gateway with a limit, at least two API instances, a database as the truth, a cache for opening
+- Creating: make a code, insert with a unique constraint, try again on a collision
+- Opening: cache, on a miss the database, then fill the cache; answer 302
+- Table: code (key), target, creation time, owner
+- Counting clicks separately, through a queue, if it is wanted at all
+::
+
+::ask caching
+“The cache fails. What do users notice?”
+- Nothing at all, since the database still has every link :: Can it do 12,000 reads a second at the peak?
++ Some more delay, provided the database can carry the load :: I would check that: a lookup by key is cheap, 12,000 a second is a lot for one, so read replicas or a second cache node. You named the danger, gave a number and a remedy. That is what the question is after.
+- Everything is down until the cache has been restarted :: It need not be.
+::
+
+::ask rate-limiting
+“One client creates a thousand links a second. What protects you?”
++ A limit per client at the gateway, with 429 and `Retry-After` :: And for logged-in ones, a limit per account rather than per address.
+- More servers behind the gateway, started automatically :: You would be paying for it.
+- The unique constraint in the database, which refuses the rest :: Protects against duplicates, not against volume.
+::
+
+::write
+“Suppose you have five minutes left. What would you improve?” Pick one thing and give a reason.
+- Something with a reason from *this* task, not a list of fashionable words
+- For example: hot links in the CDN, since 1% of links get most of the openings
+- Or: checking targets for fraud, as a shortener attracts it
+- Say what you would leave out, and why it does not matter yet
+::
+
+::note heuristic
+What counts here is not the diagram, which everyone knows, but that every box has a reason and a number. Covise's interview mode asks the same question and checks your design by its rules.
+::
+
+=== interview v-paste
+needs: modeling
+title: A place to paste text
+strand: 6
+level: 1
+min: 15
+goal: Separate large things from small ones.
+teaches: estimation, data-modeling
+---
+“People paste text, get a link and send it to others. Some texts disappear after a day.”
+
+::clarify 3
+Your questions?
++ How large may a text be? :: 1 :: Up to 10 MB. Most are under 10 KB.
++ How many a day, and how often is each read? :: 1 :: A million new ones, five reads each on average.
++ Can they be changed later? :: 1 :: No.
+- Should it have folders? :: 1 :: “Not now.”
+::
+
+::num unit="GB per day" tol=0.15 concept=estimation
+A million a day, 10 KB on average. How many GB a day?
+= 10
+3.6 TB a year. No reason for alarm.
+::
+
+::ask data-modeling
+“Where do you put the texts?”
+- All of it in PostgreSQL, in one table with a text column, and an index on the code :: It would work for a long time. But a few of 10 MB spoil memory and backups for all.
++ Contents in object storage, and a row in the database with code, owner, size and expiry :: Cheap for the large part, queryable for the small one. For tiny texts you could keep the content in the row and save a trip.
+- In Redis with an expiry, as they are deleted by themselves then :: 3.6 TB of memory a year.
+::
+
+::ask invalidation
+“How do the expired ones disappear?”
++ When reading: if it has expired, answer 404 :: Correct from the first second.
++ In the background :: A job or the storage's own lifecycle rule deletes later. Then being late does no harm.
+- A timer for each text that deletes it in time :: A million timers a day, and who remembers them after a restart?
+::
+
+::write
+“A text becomes very popular: a million readers in an hour.” What happens in your design, and what do you change?
+- Contents never change, so a CDN can hold them; expiry no longer than that of the text
+- About 280 a second: even without a CDN no drama
+- A text with an expiry of one hour must not stay in caches for a day
+- Private ones do not go into shared caches
+::
+
+::note heuristic
+A strong answer notices that contents never change. This one fact makes caching trivial. Always look for what *never changes*.
+::
+
+=== interview v-limiter
+needs: limits
+title: A rate limiter for an API
+strand: 6
+level: 2
+min: 20
+goal: Count exactly enough, not exactly.
+teaches: rate-limiting, token-bucket
+---
+“We have a public API behind twenty gateways. Build something that limits customers to what they have paid for.”
+
+::clarify 3
+What do you need to know?
++ What is counted: per second, minute, day? :: 1 :: “100 a second, bursts to 200 are fine.”
++ How exact must it be? :: 1 :: “Five percent too many hurts nobody.”
++ What happens if the limiter itself fails? :: 1 :: “Good question. What would you suggest?”
+- How many customers? :: 1 :: “A hundred thousand.” Useful, though it changes little.
+::
+
+::ask token-bucket
+“Why not just count per minute and reset at the full minute?”
+- It is the simplest way, and quite good enough for this :: And has a hole.
++ At the boundary, a customer can send the double amount within a second :: At the end of one minute and the start of the next. A token bucket or a sliding window avoids that. And needs only two numbers for each customer.
+- The clocks of twenty gateways are never exactly the same :: That is a smaller problem.
+::
+
+::task token-bucket
+
+::ask race-condition
+“Counters are in Redis. Two gateways ask at the same moment. Is that all right?”
+- Yes. Redis is quick, and does one thing after the other, so nothing can go wrong between the two :: Quick does not mean indivisible: read, calculate, write are three steps.
++ Only if reading, calculating and writing happen in one step, for example in a small Lua script :: Redis carries out a script without interruption.
+- No. Each gateway must take a lock before it reads the counter, and give it back afterwards :: One more trip and one more thing to go wrong.
+::
+
+::write
+“Each request costs a trip to Redis. We want to be under one millisecond.” Suggest something, and say what you give up.
+- Each gateway fetches a small stock of tokens and hands them out from memory
+- Or counts by itself and synchronises every 100 ms
+- The price: with 20 gateways it may be a few percent too many for a moment. They said that is fine
+- For very small limits (5 a minute), ask exactly
+::
+
+::ask degradation
+“Redis is gone. Let everyone through, or nobody?”
++ Let them through, with a rough local limit on each gateway, and raise an alarm :: The limiter protects the product. It must not be what brings it down. For login attempts, I would decide the other way.
+- Nobody, until it is back. A limit that can be switched off is no limit :: Then a helper takes down the whole API.
+- Everyone, without any limit, since customers have paid for the service :: The first abuse then hits you unprotected.
+::
+
+::note heuristic
+Listen for whether the question is “exactly right” or “good enough and quick”. Ask, then use the freedom you are given.
+::
+
+=== interview v-notify
+needs: outbox
+title: Notifications (from Covise)
+strand: 9
+level: 2
+min: 22
+goal: Lose nothing, though your partner is unreliable.
+teaches: message-queue, outbox, dead-letter
+---
+“Something happens in the product: an order ships, someone comments. Send an email and a push message. Email goes through a provider that is sometimes slow and sometimes gone for minutes.”
+
+::clarify 3
+Your questions?
++ May something get lost? May it come twice? :: 1 :: “Lost: no. Twice: ugly, but tolerable.”
++ How many? :: 1 :: “Two million a day, bursts of 500 a second.”
++ How quickly must it arrive? :: 1 :: “Password codes in seconds. The rest in minutes.”
+- Which provider? :: 1 :: “Whichever.”
+::
+
+::num unit="per second" tol=0.15 concept=estimation
+Two million a day. What is that per second, on average?
+= 23
+And bursts of 500: more than 20 times that. So you need something that evens out.
+::
+
+::write
+“Draw the way of one email, from the event to the mailbox.”
+- The service writes the order **and** the event in the same transaction (outbox)
+- A relay puts it on a queue, workers call the provider
+- The provider is never called on the way of a user's request
+- Each notification has an id, stored as sent, so that a repeat does little harm
+- Short time limit and retry with growing pauses, afterwards a dead-letter queue that someone looks at
+::
+
+::ask message-queue
+“The provider is gone for ten minutes. What happens?”
+- We lose the messages of ten minutes :: Not with a queue.
++ The queue grows by about 14,000 :: Afterwards workers catch up, though no faster than the provider allows. And password codes should not wait behind 14,000 newsletters: a queue of their own.
+- Orders fail until it is back again :: That would be the mistake we have just avoided.
+::
+
+::ask outbox
+“The service dies directly after storing the order. Is the message lost?”
++ No. It is in the outbox table, in the same transaction :: The relay finds it later. Precisely the answer they hope for.
+- Yes, but it happens so rarely that it can be accepted :: They said: nothing may be lost.
+- No, since the queue is durable and keeps it on disk :: It never reached the queue.
+::
+
+::write
+“A person gets 40 emails in an hour, because a post is popular. Improve it.”
+- Combine: wait for a few minutes and send “Ann and 38 others”
+- Settings for each person and channel, checked just before sending
+- Limits for each person and hour, and quiet hours in their own time zone
+- Which are never combined: codes, warnings
+::
+
+::mission lost-orders
+
+=== interview v-counter
+needs: sketches, sharding
+title: How many likes?
+strand: 8
+level: 2
+min: 18
+goal: Take one hot number apart.
+teaches: hot-partition, sketches, crdt
+---
+“Under each video there is a number: likes. The most popular video gets 50,000 a second.”
+
+::clarify 2
+Two questions.
++ Must the number be exact at once? :: 1 :: “No. A few seconds late is fine. In the end it must be right.”
++ Must each person count only once? :: 1 :: “Yes, and they must see their own like at once.”
+- Can one take it back? :: 1 :: “Yes.” Good to know, and it follows from the second answer.
+::
+
+::ask hot-partition
+“Why not `UPDATE videos SET likes = likes + 1`?”
++ All 50,000 want the lock on the same row :: At 1 ms each, 1,000 a second is the limit. A number, a cause, a limit: well answered.
+- Databases lose count when many people add at once :: They can, one after the other.
+- Writing 50,000 rows a second takes too much disk :: A number.
+::
+
+::write
+“So how?” Separate *who liked it* from *how many*.
+- Truth: one row for each (video, person), unique. Divided by person or by both, so no hot spot
+- The change goes to a log; a consumer adds up for each video over a second, and writes *one* sum
+- Or: 100 partial counters for each video, chosen at random, added when reading and cached for a second
+- Your own like: show it from your own row or from the app's memory, not from the sum
+::
+
+::ask idempotency
+“The consumer crashes after writing and before remembering its place. What happens to the number?”
+- Nothing :: It reads the same messages again and adds them again.
++ It counts double :: So store sum and position together, in one transaction, or recompute the sum from the rows from time to time. The second is the net under the first.
+- The number is lost :: No, it is too large.
+::
+
+::ask sketches
+“We also want: how many *different* people watched? For a billion views.”
+- A list of all people for each video, stored as compactly as possible :: Memory without end.
++ HyperLogLog: about 12 KB for each video, about 1% error, and days can be merged :: For a display, that is plenty. For paying creators, it is not.
+- Divide the number of views by two, since people watch most videos about twice :: Bold.
+::
+
+::task hyperloglog
+
+=== interview v-autocomplete
+needs: precompute
+title: Suggestions while typing
+strand: 4
+level: 2
+min: 18
+goal: Do the work beforehand, and answer from memory.
+teaches: denormalisation, caching, http-caching
+---
+“After each letter, show the five most likely searches.”
+
+::clarify 3
+Your questions?
++ How quick? :: 1 :: “It has to feel immediate, so 100 ms including the network.”
++ Personal suggestions, or the same for all? :: 1 :: “The same for all, per language.”
++ How fresh? :: 1 :: “From yesterday is fine. For big events, within the hour.”
+- How many languages? :: 1 :: “30.”
+::
+
+::num unit=requests/s tol=0.2 concept=estimation
+100 million searches a day, five letters each on average that trigger a request. How many a second?
+= 5800
+100 million × 5 ÷ 86,400. Waiting for 100 ms of quiet before asking saves about half.
+::
+
+::ask denormalisation
+“Would `WHERE query LIKE 'sys%' ORDER BY count DESC LIMIT 5` do?”
+- Yes, provided that there is an index on `query` :: The index finds all with `sys`. There are a hundred thousand, and they have to be sorted.
++ For short beginnings it is hopeless :: I would compute the best five for *each beginning* beforehand. Then it is a single lookup: `sys` → five entries. The price is memory and freshness, and both are allowed here.
+- Yes, if the database gets enough cores :: Letter by letter, for everyone?
+::
+
+::write
+“How do you build this table, and how does it come to the servers?”
+- Count searches from the log, day by day, with older ones weighing less
+- For each frequent search, enter it at all of its beginnings and keep the best five
+- Leave out rare ones, for privacy as well; filter what is offensive
+- Pack it as an unchangeable file, load it into memory on each server, and switch over gradually
+- For events: a small, quick table from the last hour, merged in
+::
+
+::ask http-caching
+“How do you lower the load further, without a single server?”
++ Let the CDN and the browser remember :: The answer to `sys` is the same for all, for an hour. The first one or two letters make up a large part, and there are only a few hundred of them.
+- Larger servers with more memory :: That is a server.
+- That is not possible. Someone has to answer :: It is.
+::
+
+=== interview v-feed
+needs: precompute
+title: A news feed (from Covise)
+strand: 8
+level: 2
+min: 22
+goal: Choose between two ways, and justify it with arithmetic.
+teaches: fan-out, partition-order
+---
+“People follow each other. Design the start page with the newest posts of those I follow.”
+
+::clarify 3
+Your questions?
++ How many readers, how many posts? :: 1 :: “10 million a day, each opening ten times. 100 posts a second.”
++ How old may it be? :: 1 :: “A few seconds. But it has to load in 200 ms.”
++ How are followers distributed? :: 1 :: “200 on average. A few have 10 million.”
+- Dark mode? :: 1 :: “Later.”
+::
+
+::num unit=writes/s tol=0.1 concept=estimation
+You distribute each post to all followers' lists. How many entries a second?
+= 20000
+100 × 200. For a store in memory that is little.
+::
+
+::write
+“Where is a person's feed computed: when they read, or when someone posts? Decide and defend.”
+- When writing, since there are about 1,160 openings × 200 sources against 20,000 entries a second
+- Posts as events in a log. Consumers build a list for each person (a read model)
+- The lists hold ids. The text of posts is cached separately
+- Only for active people. Others are built when they return
+::
+
+::ask fan-out
+“Someone with ten million followers posts. What happens?”
+- Ten million entries, a few minutes :: And everyone behind them waits.
++ Not distributed :: When reading, I fetch the posts of the few such accounts I follow and merge them. The mixture. Say where you draw the line and that it can be moved.
+- They may not post :: They will notice.
+::
+
+::ask partition-order
+“The consumers fall behind by five minutes. What do users see, and what do you do?”
++ An old feed, but no errors :: Reading goes on from the lists. I see the lag, add consumers up to the number of partitions, and look for a hot partition. Good: symptom, measurement, remedy, and its limit.
+- An empty page :: The old lists are there.
+- Nothing, it catches up :: Perhaps. When?
+::
+
+::write
+“And now sorted by relevance rather than time.” What changes, and what stays?
+- The list becomes a list of *candidates*, somewhat longer
+- A quick ranking on opening, with few features, for all candidates at once in one batch
+- If the ranking fails: sorted by time
+- Measure what it is meant to achieve, not only clicks
+::
+
+=== interview v-checkout
+needs: sagas
+title: Checkout (from Covise)
+strand: 11
+level: 3
+min: 25
+goal: Several steps, each of which can fail after the others.
+teaches: saga, idempotency, outbox
+---
+“Design checkout: an order is placed, payment goes through a provider, stock is reserved, the order is confirmed. Any step can fail.”
+
+::clarify 3
+Your questions?
++ What must never happen? :: 1 :: “Paid and not ordered. Shipped and not paid.”
++ How many orders? :: 1 :: “50 a second at the peak.”
++ How does the provider behave? :: 1 :: “Sometimes no answer at all. It accepts an idempotency key.”
+- Which currency? :: 1 :: “Euros only, at first.”
+::
+
+::ask saga
+“In which order do you do things?”
+- Charge, then reserve, then confirm :: Then you often have to give money back.
++ Reserve (easy to undo), charge, confirm :: What is hardest to take back comes last. Card payments also know “authorise first, capture later”, which makes it even gentler.
+- All at the same moment :: Then you have to undo two if one fails.
+::
+
+::write
+“Payment went through, and then confirming fails for good. Go through it.”
+- The order has a state that is on disk after each step
+- The saga retries. Only if it is hopeless does it go backwards: refund, release stock
+- The refund may fail too: repeat it with its own key, and after some attempts a person decides
+- The customer sees “we are checking your order”, never a false “done”
+- A nightly comparison with the provider's list
+::
+
+::ask idempotency
+“Someone double-clicks Pay. How many charges?”
+- Two, but we notice and pay one of them back :: The bank notices too.
++ One. The key belongs to the *order*, not the click :: The second request finds it and gets the same answer. Also grey out the button. That is politeness, not safety.
+- One, because the button turns grey after the first click :: And a second browser tab?
+::
+
+::ask partial-failure
+“The provider times out. Did the charge happen?”
+- No, or we would have had an answer :: It might have.
++ I do not know :: The order goes into “unknown”. I ask again with the same key, or query the state, until it is certain. Name the third state. Many candidates only know two.
+- Yes, only the answer got lost :: Nor that.
+::
+
+::task saga-runner
+
+::write
+“For Black Friday: ten times as much.” What breaks first in *your* design?
+- 500 orders a second × several writes: one database can still do this. Measure
+- The provider's limit. Ask, and buffer
+- Hot stock rows for a few products
+- The rest of the shop must go on: own pools and limits for checkout
+::
+
+::mission sale-day
+
+=== interview v-parking
+needs: races, transactions
+title: Seats for a concert
+strand: 5
+level: 2
+min: 18
+goal: Sell each seat exactly once.
+teaches: locking, isolation
+---
+“Hall, 20,000 numbered seats. People choose on a plan and pay. Sale begins at ten.”
+
+::clarify 3
+Your questions?
++ How long is a seat held during payment? :: 1 :: “Eight minutes.”
++ How many come at ten? :: 1 :: “300,000 perhaps.”
++ Does the plan have to be exact? :: 1 :: “It may be a few seconds old. Buying may not.”
+- Can one resell? :: 1 :: “Another time.”
+::
+
+::ask isolation
+“Two people tap seat F12 at the same moment. Show me how one of them loses.”
+- Read the state of the seat. If it is free, write my name into it, and otherwise show a message that it has just been sold :: Both read “free”.
++ `UPDATE seats SET held_by=…, until=… WHERE id='F12' AND (state='free' OR until < now())`, and look whether one row changed :: A single conditional write. The loser gets 0 rows and a friendly message.
+- Take a lock on the whole hall, choose the seat, write it, and let go of the lock :: Correct, and one buyer at a time.
+::
+
+::ask deadlock
+“Four seats together. Ann takes 12, 13, 14, 15, Bo 15, 14, 13, 12.”
+- No problem :: Ann has 12 and waits for 15. Bo has 15 and waits for 12.
++ They may block each other :: Always lock in the same order, or all four in one statement and give back all if there are fewer than four. Deadlock recognised, and two remedies.
+- Allow single seats only :: Ann comes with friends.
+::
+
+::write
+“300,000 at ten o'clock, 20,000 seats.” How do you protect the system, and is it fair?
+- A waiting room in front: everybody gets a random number, a few hundred a second go in
+- The plan from a cache, refreshed every second or two
+- Only those inside may hold seats. Limit per person
+- Tell them honestly how many are ahead and how many seats are left
+- Expired holds must become free even if the program that made them is dead: a time in the row, not a timer
+::
+
+=== interview v-files
+needs: modeling
+title: File sync across devices
+strand: 11
+level: 3
+min: 22
+goal: Send only what is new.
+teaches: data-modeling, consistency-models
+---
+“A folder that is the same on every device. Change it here, and it appears there.”
+
+::clarify 3
+Your questions?
++ How large are files, and how do they change? :: 1 :: “Up to 50 GB. Often only a small part changes.”
++ What if two devices change the same file while offline? :: 1 :: “Nothing may be lost.”
++ How many devices per person? :: 1 :: “Three on average, shared folders up to a thousand.”
+- Which operating systems? :: 1 :: “All of them.”
+::
+
+::ask cost
+“Someone changes one line in a 2 GB file. What do you send?”
+- The whole file again, compressed and in the background :: On hotel Wi-Fi.
++ Cut files into blocks and name each by its hash :: Send only blocks which the server does not know. This gives you deduplication, resuming and checksums as well.
+- Only the changed line, with its position in the file :: You would have to understand each format.
+::
+
+::ask data-modeling
+“Someone inserts *one byte at the beginning*. With fixed blocks of 4 MB, how many are new?”
+- One, the first. The others are as they were :: All the others are shifted.
++ All of them. So choose boundaries by content :: Cut where a rolling hash has a certain pattern. Then boundaries move along, and only one block changes. A detail that distinguishes a very good answer.
+- None, as one byte is less than a block :: The content has changed.
+::
+
+::write
+“Design metadata and the way of a change to other devices.”
+- Blocks in object storage under their hash, never changed
+- Metadata: for each folder a numbered log of changes: file, version, list of blocks
+- First upload blocks, then the metadata in one transaction. Never the other way round
+- Devices know their last number and fetch what came after. An open connection only says “there is something new”
+- After a week offline, the same way works
+::
+
+::ask consistency-models
+“Two offline devices change the same document. What does the user see?”
+- The later one, since it is the most recent :: They said: nothing may be lost.
++ Both: the change was based on version 7, but 8 exists :: So a second file “(Ann's copy)” appears. You can merge only what you understand. For anything else, ask the person.
+- An error message with the choice between the two :: When they are no longer at the device?
+::
+
+=== interview v-crawler
+needs: queues, lsm
+title: A web crawler
+strand: 9
+level: 3
+min: 20
+goal: Be polite, and do not go round in circles.
+teaches: message-queue, bloom-filter, hot-partition
+---
+“Fetch a billion pages a month, for a search engine.”
+
+::num unit=pages/s tol=0.15 concept=estimation
+A billion a month. How many a second?
+= 385
+At 100 KB each, that is 39 MB/s, about 300 Mbit/s. The network is not the problem.
+::
+
+::clarify 2
+Two questions.
++ How often should pages be fetched again? :: 1 :: “News often, others rarely.”
++ What may one not do? :: 1 :: “Never disturb a site. Obey `robots.txt`.”
+- Pictures too? :: 1 :: “Text only.”
+::
+
+::ask partition-order
+“How do you make sure that you do not send 100 requests at once to a small site?”
+- Use fewer workers :: Then all is slow.
++ Divide the queue by *site* :: One worker is responsible for a site, and waits between requests. So politeness is a matter of order rather than of coordination between workers.
+- Ask the site's owner :: `robots.txt` says some of it.
+::
+
+::ask bloom-filter
+“A page contains 100 links. You have seen most of them. How do you know?”
+- Ask the database for each of the 100 links whether it is there already :: 38,500 a second. Possible, though a pity.
++ A Bloom filter in memory in front: “certainly not seen” or “probably” :: A few pages are wrongly left out. Say aloud that you accept this error, and why it does not matter here.
+- Fetch them all again. Pages change, after all, so it is not wasted :: And again.
+::
+
+::write
+“What can go wrong out there?” Name five traps and your answer to each.
+- Endless calendars and links with session ids: limit depth and number per site
+- The same content at many addresses: compare a hash of the text
+- Pages that send for ever: time and size limits
+- Slow DNS: a cache of your own
+- A worker dies: the address goes back into the queue. Fetching twice does no harm
+- Internal addresses (`127.0.0.1`, metadata services): refuse, or strangers will use you as a tool
+::
+
+=== interview v-first
+needs: scaling, replicas
+title: From one server to a million users
+strand: 5
+level: 1
+min: 18
+goal: Grow step by step, each time for a reason.
+teaches: scaling, stateless, replication
+---
+“You have one server with everything on it. The product is becoming popular. Tell me the story.”
+
+::write
+“Begin with 100 users. What do you have, and what are you *not* doing yet?”
+- One machine with application and database. Backups, and a restore that has been tried
+- A few measurements, so that you know later what is growing
+- No microservices, no Kubernetes, no sharding: you would pay for problems you do not have
+::
+
+::ask scaling
+“10,000 users. The machine is at 90% CPU. What first?”
++ Look at *what* uses it :: Often it is one query without an index. The cheapest scaling is to do less.
+- Split the program into several services that can grow separately :: The slow query would come along.
++ Then put the database on a machine of its own :: Each gets what it needs, and you see who needs what.
+::
+
+::ask stateless
+“Now you want a second application server. What stands in the way?”
+- Nothing. Copy it, and put a balancer in front :: Someone logs in on A and lands on B.
++ Whatever is in the first one's memory or on its disk :: Sessions, uploaded files. Move them out: sessions into Redis or signed tokens, files into object storage. Then servers are interchangeable.
+- The licence of the operating system or the database :: Rarely.
+::
+
+::arch
+# 100 users
+u client Users 0,1
+a server Everything 1,1
+u -> a
+# 10,000
+u client Users 0,1
+a server App 1,1
+d db Database 2,1
+u -> a -> d
+# 100,000
+u client Users 0,1
+g gateway Balancer 0.7,0
+a server App ×3 1.3,1
+c cache Cache 2,0
+d db Database 2,1
+f disk Files 2,2
+u -> g -> a
+a -> c
+a -> d
+a -> f
+# 1,000,000
+u client Users 0,1
+n cdn CDN 0,0
+g gateway Balancer 0.8,1
+a server App ×20 1.4,1
+c cache Cache 2,0
+d db Primary 2,1
+r db Replicas 2,2
+q queue Queue 1.4,2
+u -> n
+u -> g -> a
+a -> c
+a -> d
+a -> r
+a -> q
+d -> r
+::
+
+::write
+“A million. What limits you now, and which step do you put off as long as you can?”
+- Reads: cache and replicas. Then an “I do not see my own change” appears
+- Slow things into a queue
+- Writes: a larger machine first. Sharding last, since it costs you simple queries and transactions
+- Two of everything, in two locations
+- More people: now services make sense, along the borders of teams
+::
+
+::note heuristic
+At each step: *what is the bottleneck, how do I know, what is the smallest change?* Someone who draws the last picture first has not answered the question.
+::
+
+=== interview v-api
+needs: api, attacks
+title: Review this API
+strand: 6
+level: 1
+min: 14
+goal: Find what will hurt later.
+teaches: rest, pagination, api-evolution
+---
+“A colleague suggests this. What do you say?”
+
+::code http
+POST /getOrders            { "page": 37, "size": 1000 }
+→ 200                      { "error": "not allowed" }
+
+POST /createOrder          { "price": 19.99, "user_id": 512 }
+→ 200                      { "id": 10441 }
+
+GET  /deleteOrder?id=10441
+::
+
+::ask rest
+What is dangerous about the last line?
+- It is ugly :: More than that.
++ GET must not change anything :: Browsers, crawlers and caches call it without asking. It has happened that a search engine's crawler emptied a site by following “delete” links.
+- The id should be longer :: Not the main thing.
+::
+
+::ask injection
+`user_id: 512` comes from the client. What happens if I send 513?
++ I order in someone else's name :: Who you are follows from the *login*, never from the body.
+- An error, since I am logged in as 512 :: Who says so? Nothing in the suggestion.
+- Nothing: the server ignores the field :: Try it.
+::
+
+::write
+Write your review: what do you change, and in which order of importance?
+- Security: identity from the token, and for each order a check that it is theirs. The price is decided by the server
+- `DELETE /orders/10441`, `GET /orders`, `POST /orders`
+- Right status codes: 403, 404, 422. Tools and clients look at them, not at an `error` field
+- An `Idempotency-Key` for creating
+- Pages by cursor, with a sensible upper limit for the size
+- Money as whole cents or a decimal string, with a currency
+::
+
+::ask api-evolution
+“It is already in use, by three apps. What now?”
+- Change it now, while there are only three. They will adapt within a week or two :: Three teams, three calendars, and old versions on phones.
++ Add the new next to the old, watch who still uses the old, and switch it off with notice :: Expand and contract, for interfaces. The security holes you close today.
+- Leave it as it is. It works, and nobody has complained about it so far :: Two of these are open doors.
+::

@@ -1,0 +1,155 @@
+# id | strand | name | builds on | a figure worth remembering | definition
+latency-ladder | 1 | Latency ladder | | memory 100 ns, ocean 80 ms | The huge spread in how long basic operations take: a cache read is about a nanosecond, a trip across an ocean about eighty million of them. Most design choices are ways to stay near the fast end.
+cache-line | 1 | Cache line and locality | latency-ladder | 64 bytes | Memory reaches the processor in lines, usually 64 bytes. Data that is used together should lie together, because the neighbours arrive for free.
+process-thread | 1 | Process and thread | | | A process owns memory that others cannot touch. Threads are separate lines of execution inside one process that share its memory, and so can corrupt each other's work.
+context-switch | 1 | Context switch | process-thread, latency-ladder | a few µs | Stopping one thread and starting another. The switch itself takes a microsecond or so; refilling the processor's caches afterwards often costs more.
+syscall | 1 | System call | process-thread | | A request from a program to the operating system's kernel, which alone may touch disks, networks and other processes. Crossing the border costs far more than an ordinary function call.
+page-cache | 1 | Page cache | syscall, latency-ladder | | Free memory the kernel uses to keep recently read and written file pages. A write returns once it is here, long before it is safe on a disk.
+fsync | 1 | fsync | page-cache | about 0.1–10 ms | The call that waits until a file's data is really on the device. Without it, a program that says “saved” is only hoping.
+sequential-io | 1 | Sequential and random access | latency-ladder, page-cache | | Reading or writing in order lets the device and the kernel work ahead. Jumping about gives up that help, on spinning disks by a factor of a hundred or more.
+event-loop | 1 | Event loop | syscall, context-switch | | One thread that asks the kernel which of its many connections are ready, and handles only those. It carries thousands of idle connections cheaply, and stalls them all if one piece of work takes long.
+cpu-io-bound | 1 | CPU-bound and I/O-bound | context-switch | | Work limited by computing needs more or faster cores. Work limited by waiting needs more things waiting at once. The cure for one does nothing for the other.
+amdahl | 1 | Amdahl's law | cpu-io-bound | 5% serial caps you at 20× | The part of a job that cannot run in parallel limits the speed-up of the whole, however many processors you add.
+packet | 2 | Packets | | about 1,500 bytes | Networks carry data in small, separately addressed pieces that may be lost, repeated or reordered. Everything reliable is built on top of that.
+rtt | 2 | Round-trip time | packet, latency-ladder | 0.5 ms inside, 80 ms across an ocean | The time for a message to reach the other side and an answer to return. Light in glass covers about 200 km per millisecond, so distance sets a floor no hardware can lower.
+bandwidth | 2 | Bandwidth and latency | rtt | | Bandwidth is how much arrives per second, latency how long the first piece takes. You can buy the first. Physics sells the second.
+tcp | 2 | TCP | packet, rtt | | The protocol that turns lossy packets into an ordered, complete stream of bytes, by numbering them, acknowledging them and sending again what was lost.
+handshake | 2 | Connection handshake | tcp | 1 RTT for TCP, 1 more for TLS 1.3 | The round trips two machines spend on setting up a connection before any useful data moves. Reusing connections avoids paying again.
+flow-control | 2 | Flow control | tcp | | The receiver tells the sender how much room it has left, so a fast sender cannot drown a slow receiver. It is backpressure built into the network.
+bdp | 2 | Bandwidth-delay product | bandwidth, flow-control | 1 Gb/s × 80 ms = 10 MB | How much data is in flight on a full path. A sender that allows itself less than this cannot fill the link.
+congestion-control | 2 | Congestion control | bdp | | How a sender guesses what the network between can bear, and slows down before everyone suffers. Loss-based algorithms wait for drops; model-based ones estimate bandwidth and delay.
+dns | 2 | DNS | rtt | | The distributed, cached directory that turns names into addresses. Each answer carries a time to live, and until it runs out, old answers live on.
+http | 2 | HTTP | tcp | | Requests with a method, a path and headers; answers with a status and a body. The method says whether repeating is safe, the status says who should fix the problem.
+head-of-line | 2 | Head-of-line blocking | http, tcp | | One slow or lost item holds up everything queued behind it. HTTP/2 removed it between requests but not inside TCP; HTTP/3 runs over QUIC to remove that too.
+tls | 2 | TLS | handshake | | Encrypts a connection, proves the server's identity through a certificate, and detects tampering. It says nothing about whether the server is honest.
+load-balancing | 2 | Load balancing | http | | Spreading requests over several servers and steering around broken ones. Layer 4 balancers forward packets or connections; layer 7 ones read the request and can route by its content.
+health-check | 2 | Health check | load-balancing | | A regular question to each server: may I send you work? If it tests too little, broken servers get traffic. If it tests too much, one shared fault removes them all.
+covise-canvas | 3 | Covise canvas | | 21 blocks | The diagram editor inside VS Code. Each block is a real service with real settings, and connections are checked as you draw them.
+covise-generate | 3 | Generate, gen/ and app/ | covise-canvas | | Covise writes running code from the diagram. Files in `gen/` belong to Covise and are rewritten; files in `app/` are yours and are never overwritten.
+covise-yaml | 3 | system.yaml | covise-canvas | | The design as a text file. The canvas and the file are two views of one thing, so designs can be reviewed, compared and versioned like code.
+covise-live | 3 | Live view | covise-generate, percentiles | 15 minutes of rewind | Real requests drawn on the diagram as they happen, with rates, percentiles, logs and traces, collected through OpenTelemetry.
+covise-review | 3 | Design review and code lenses | covise-canvas | | Rules that read the diagram and the Python code and point at likely trouble, each with the reason why it matters.
+covise-load | 3 | Send Load, Benchmark and Predict | covise-live, utilisation | fails at p95 over 500 ms or errors over 1% | Three ways to ask how much a design can take: throw traffic at it, search for the rate where it breaks, or compute the limit from its settings.
+covise-chaos | 3 | Fault injection in Covise | covise-live, timeout | 60 seconds by default | Crash, stop or freeze a service, or add delay and loss to one connection, for a limited time while you watch.
+covise-patterns | 3 | Patterns as settings | covise-generate, idempotency, circuit-breaker, outbox | | Outbox, idempotency keys, circuit breaker, retries, saga, read model and login are switches in Covise that generate the code for you to read.
+covise-mcp | 3 | Covise for AI agents | covise-yaml | | An MCP server through which an assistant can read a design, change it, run it, load it and explain where the time goes, with evidence from the running system.
+covise-limits | 3 | What Covise does not do | covise-load, covise-chaos | | It runs on one machine, analyses only Python services and does not deploy to a cloud. Its numbers show where a design bends, not what production will measure.
+btree | 4 | B-tree | sequential-io | 4 levels for billions of rows | A sorted tree with hundreds of keys per page, kept balanced by splitting full pages. A lookup reads one page per level.
+index | 4 | Database index | btree | | A second, sorted copy of some columns that points to the rows. It speeds up the reads it was made for and slows down every write.
+query-plan | 4 | Query plan | index | | The steps a database chose to answer a query, with its guesses and, if you ask, the real counts. The first thing to read when a query is slow.
+join | 4 | Join algorithms | query-plan | | Nested loops suit a few rows with an index, a hash join suits large unsorted sets, a merge join suits sets already sorted. Planners choose wrong when their row estimates are wrong.
+n-plus-one | 4 | N+1 queries | query-plan, rtt | | One query for a list, then one more for each item. Each is fast, and together they are the slowest thing on the page.
+wal | 4 | Write-ahead log | fsync, sequential-io | | Before a page changes on disk, the change is written to a log that is flushed first. After a crash the log is replayed, so what was confirmed is still there.
+durability | 4 | Durability | wal | | A promise that a confirmed write survives a stated kind of failure. A crash, a lost disk and a lost region are three different promises.
+lsm | 4 | LSM tree | wal, sequential-io | | Collect writes in memory, flush them as sorted immutable files, and merge the files later. It makes writes cheap and moves the cost to reads and to background work.
+compaction | 4 | Compaction | lsm | | Merging sorted files to drop old versions and keep reads fast. It competes with user traffic for the disk, and a backlog makes every read slower.
+amplification | 4 | Read, write and space amplification | compaction, btree | | How many bytes are read, written or stored for each byte the user asked for. A storage engine can keep two of them low, not all three.
+bloom-filter | 4 | Bloom filter | lsm | 10 bits per key, 1% wrong | A small bit array that answers “surely not” or “probably”. It lets a system skip most lookups for things that do not exist.
+acid | 4 | Transactions | wal | | A group of reads and writes that happens entirely or not at all, and that other transactions see only in agreed ways.
+mvcc | 4 | Multi-version concurrency | acid | | Keep several versions of a row, so that readers see a consistent past while writers go on. Old versions must be cleaned up, or they pile up.
+isolation | 4 | Isolation levels | mvcc | | How much of each other's unfinished or concurrent work transactions may notice. Weaker levels are faster and allow named anomalies, such as lost updates and write skew.
+data-modeling | 4 | Data modelling | index, isolation | | Shaping data around the questions you will ask and the rules that must hold. What is stored together can be read and changed together.
+inverted-index | 4 | Inverted index | index | | For each word, the list of documents that contain it. It is what makes text search possible, and it is usually a copy that lags behind the source.
+vector-index | 4 | Approximate nearest neighbours | inverted-index | | Finding items whose embeddings are close without comparing against all of them. You trade a little recall for a great deal of speed.
+utilisation | 5 | Utilisation | cpu-io-bound | plan for 60–70% | The share of time a resource is busy. It says how near a resource is to being the limit, and how long the wait for it is about to get.
+queueing | 5 | Queueing delay | utilisation | at 90% busy, 10× the work time | Random arrivals make lines even when capacity exceeds demand. With one server, time in the system grows as 1 ÷ (1 − utilisation).
+littles-law | 5 | Little's law | utilisation | L = λW | The number of requests inside a system equals their arrival rate times the time each spends there. It holds for any stable system, whatever happens within.
+percentiles | 5 | Percentiles | | | The value that a given share of requests stays under. The 99th tells you about your unluckiest and often your busiest users; the average tells you about nobody.
+open-model | 5 | Open and closed load | percentiles, queueing | | Real users arrive whether or not you have answered the last one. A test that waits for each answer slows down with the system and hides how bad it is.
+race-condition | 5 | Race condition | process-thread | | A result that depends on the order in which concurrent steps happen to run. It can pass every test and fail on the busiest day.
+locking | 5 | Locks and atomics | race-condition | | Ways to make a group of steps look like one. A lock lets one holder in at a time; an atomic operation is done by the hardware or the database in one step.
+deadlock | 5 | Deadlock | locking | | Two holders each waiting for what the other has. Taking locks in one agreed order prevents it.
+connection-pool | 5 | Connection pool | handshake, littles-law | | A fixed set of open connections that requests borrow and return. Its size limits how much work the database sees at once, and it is itself a queue.
+backpressure | 5 | Backpressure | queueing, flow-control | | Telling the sender to slow down instead of accepting work you cannot do. Every queue needs a limit, and a decision about what happens when it is reached.
+stateless | 5 | Stateless services | load-balancing | | Keep nothing between requests that another copy would miss. Then any copy can answer, and copies can come and go.
+scaling | 5 | Scaling up and out | stateless, amdahl | | A bigger machine is simple and has a ceiling. More machines have a higher one and bring coordination, partial failure and copies.
+estimation | 5 | Estimation | littles-law, latency-ladder | 1 million a day is about 12 a second | Rough arithmetic with stated assumptions, to find out which part of a design is hard before building it.
+rest | 6 | API design | http | | Names for things, standard methods on them, and predictable errors. An API is a promise to people whose code you cannot change.
+pagination | 6 | Pagination | rest, index | | Returning a list in pieces. A cursor that says “after this item” stays fast and stable; an offset gets slower with depth and skips or repeats items when the list changes.
+api-evolution | 6 | Changing an API | rest | | Add, never remove or change meaning, and let old clients ignore what they do not know. Phones keep running last year's version of your promise.
+idempotency | 6 | Idempotency | http, timeout | | Doing it twice has the same effect as doing it once. It is what makes retries safe, usually through a key the client chooses and the server remembers.
+realtime | 6 | Push instead of poll | http, event-loop | | Long polling, server-sent events and WebSockets let the server speak first. Each open connection is state that must live on one machine.
+rate-limiting | 6 | Rate limiting | http | 429 Too Many Requests | Refusing requests beyond an agreed rate, to protect a service and to share it fairly. It must be cheaper to refuse than to serve.
+token-bucket | 6 | Token bucket | rate-limiting | | Tokens drip into a bucket of fixed size and each request takes one. The size sets the burst, the drip sets the lasting rate.
+authn-authz | 6 | Authentication and authorisation | http | | Who you are, and what you may do. The second must be checked at every request, for this object, on the server.
+tokens-sessions | 6 | Sessions and signed tokens | authn-authz, stateless | | A session is an id the server looks up; it can be revoked at once. A signed token carries its own facts and needs no lookup, so it stays valid until it expires.
+password-hashing | 6 | Password hashing | authn-authz | | Store a slow, salted hash made for the purpose, such as Argon2id, scrypt or bcrypt. Fast hashes let a thief with a stolen table try billions of guesses.
+injection | 6 | Injection | authn-authz | | Letting input be read as code: SQL, shell, HTML or a prompt. The cure is to keep data and code apart, not to filter clever strings.
+least-privilege | 6 | Least privilege | authn-authz | | Give each person and each service only what it needs, so that one stolen key opens one door.
+partial-failure | 7 | Partial failure | rtt, tcp | | In a distributed system some parts fail while others go on, and the ones that go on cannot always tell. Silence may mean dead, slow or cut off.
+timeout | 7 | Timeouts and deadlines | partial-failure | | How long you are willing to wait before you decide. A missing timeout turns someone else's slowness into your outage.
+retry | 7 | Retries | timeout, idempotency | | Trying again hides short faults. It also multiplies load exactly when there is least capacity.
+backoff-jitter | 7 | Backoff and jitter | retry | | Wait longer after each failure, and add randomness so that clients which failed together do not return together.
+metastable | 7 | Metastable failure | retry, queueing | | A system pushed into a bad state that keeps itself there after the cause has gone, usually through retries, cold caches or queues of dead work.
+circuit-breaker | 7 | Circuit breaker | timeout | | After enough failures, stop calling for a while and answer at once. It protects the caller's threads and gives the other side room to recover.
+bulkhead | 7 | Bulkhead | circuit-breaker, connection-pool | | Separate pools for separate purposes, so that one slow dependency cannot use up everything.
+load-shedding | 7 | Load shedding | backpressure | | Refuse some work early so that the rest is done well. An overloaded service that accepts everything finishes nothing in time.
+degradation | 7 | Graceful degradation | circuit-breaker | | Give a smaller answer instead of none: yesterday's recommendations, a cached price, a page without comments.
+tail-latency | 7 | Tail latency | percentiles, partial-failure | 100 servers at 1% slow: 63% of requests slow | The slowest few percent. When a request needs answers from many servers, it waits for the slowest, so rare delays become common ones.
+hedging | 7 | Hedged requests | tail-latency, idempotency | | If an answer is late, ask a second replica and take whichever comes first. A few percent more load can remove most of the tail.
+availability | 7 | Availability | partial-failure | 99.9% is 43 minutes a month | The share of time or requests that work. Parts in a chain multiply; redundant parts help only as far as they fail independently.
+blast-radius | 7 | Blast radius | availability | | How much breaks when one thing breaks. Cells, shards and gradual rollouts do not prevent faults; they keep them small.
+chaos-engineering | 7 | Chaos engineering | blast-radius, degradation | | Cause a small, controlled failure on purpose to check that the system handles it as you believe.
+caching | 8 | Caching | latency-ladder | | Keep a copy of an answer closer or cheaper than the original. It pays when the same thing is asked for often and may be slightly old.
+hit-rate | 8 | Hit rate | caching | 99% to 98% doubles the load behind | The share of requests a cache answers. What reaches the database is the miss rate, so a small drop in hits can be a large rise in load.
+eviction | 8 | Eviction | hit-rate | | Choosing what to drop when a cache is full. Recency, frequency and age each win on some workloads and lose on others.
+invalidation | 8 | Invalidation | caching | | Getting rid of copies when the original changes. Expiry bounds how old a copy can be; explicit deletion is faster and can go wrong.
+stampede | 8 | Cache stampede | hit-rate, queueing | | A popular entry expires and every request rushes to rebuild it. Let one rebuild it while the others wait or take the old value.
+replication | 8 | Leader and followers | wal | | One copy takes the writes and streams its log to the others. Followers serve reads and stand ready to take over.
+replication-lag | 8 | Replication lag | replication | | How far a follower is behind. Reading from it can show a user a world in which their last action never happened.
+failover | 8 | Failover | replication, partial-failure | | Promoting a follower when the leader is gone. The hard parts are being sure that it is gone, and what to do with writes only it had.
+cdn | 8 | Content delivery network | caching, rtt, dns | | Caches in many cities, close to users. They shorten round trips and absorb load, and they need rules about what may be kept and for how long.
+http-caching | 8 | HTTP caching | caching, http | | `Cache-Control`, `ETag` and `Vary` tell browsers and proxies what they may keep, how to check whether it changed, and what makes two requests different.
+denormalisation | 8 | Denormalisation | data-modeling, invalidation | | Store the answer to a question ready-made, and accept the duty of keeping every copy up to date.
+fan-out | 8 | Fan-out on write or read | denormalisation, tail-latency | | Do the work when something is posted, or when someone looks. The first makes reads cheap and popular authors expensive; the second the reverse.
+sketches | 8 | Sketches | bloom-filter | 12 KB counts billions, within about 1% | Small structures that answer a question about a huge stream approximately: how many different items, how often each, where a percentile lies.
+message-queue | 9 | Message queue | backpressure | | A place to put work so that the sender need not wait for it. It absorbs bursts, and it hides a consumer that is too slow until the queue is long.
+acknowledgement | 9 | Acknowledgement | message-queue, partial-failure | | The consumer tells the broker that the work is done. Until then the broker keeps the message and will hand it to someone else if the consumer disappears.
+delivery-semantics | 9 | At most, at least, exactly once | acknowledgement, idempotency | | Acknowledge before the work and a crash loses it; after, and a crash repeats it. “Exactly once” is at-least-once delivery with effects that are safe to repeat.
+dead-letter | 9 | Dead-letter queue | delivery-semantics | | Where messages go after failing too often, so that one that can never succeed does not block or loop forever. Someone must look at it.
+log | 9 | The append-only log | message-queue, sequential-io | | Messages stay in order and are not deleted when read. Each reader keeps its own position, so many can read, and any can read again.
+partition-order | 9 | Partitions and ordering | log | | A log is split so that many can work at once. Order holds only inside a partition, so things that must stay in order need the same key.
+dual-write | 9 | The dual-write problem | acid, message-queue | | Two systems cannot be updated in one step without a shared transaction. A crash between them leaves them disagreeing for ever.
+outbox | 9 | Outbox and change capture | dual-write, delivery-semantics | | Save the message in the same transaction as the data, and let a separate process send it. Or read the database's own log and publish what changed.
+event-driven | 9 | Event-driven design | log | | Services announce what happened and others react. The announcer does not know who listens, which is the strength of the style and what makes it hard to follow.
+event-sourcing | 9 | Event sourcing | event-driven, denormalisation | | Keep the events as the truth and compute the current state from them. You gain history and pay in versioning, replay and complexity.
+stream-processing | 9 | Stream processing | partition-order | | Computing over data that never ends, in windows of time, with state that survives crashes.
+event-time | 9 | Event time and watermarks | stream-processing, clocks | | When something happened, not when you heard of it. A watermark is the system's guess that nothing older is still to come.
+clocks | 10 | Clocks that disagree | rtt | tens of ms apart with NTP | Every machine's clock drifts, and corrections can move it backwards. Two timestamps from two machines do not tell you which event came first.
+happens-before | 10 | Happens-before | clocks, partial-failure | | The order that messages make certain: a send comes before its receipt. Events with no such chain between them are concurrent.
+vector-clock | 10 | Lamport and vector clocks | happens-before | | Counters that travel with messages. A Lamport number respects cause and effect; a vector also reveals which events were concurrent.
+linearizability | 10 | Linearizability | replication-lag, happens-before | | The system behaves as if there were one copy and each operation happened at one instant. After a write is confirmed, nobody reads the old value.
+consistency-models | 10 | Consistency models | linearizability | | Promises about what reads may return, from “as if one copy” through “causes before effects” down to “the copies will agree some day”.
+cap | 10 | CAP and PACELC | linearizability | | When the network splits, a system can stay linearizable or keep answering everywhere, not both. And when it does not split, it still trades latency for consistency.
+quorum | 10 | Quorums | linearizability | R + W > N | Ask enough replicas that any two groups share at least one member. The shared member has seen the last write.
+consensus | 10 | Consensus | quorum, failover | a majority of 5 survives 2 | Getting machines to choose one value and never change their mind, though some crash and messages are lost.
+raft | 10 | Raft | consensus, log | | A leader chosen by majority vote appends entries to a log; an entry on a majority is committed. Terms number the leaders, so an old one is recognised and ignored.
+state-machine | 10 | Replicated state machine | raft | | If every machine applies the same commands in the same order to the same start, they all end in the same state.
+lease | 10 | Leases and fencing | consensus, clocks | | A lock that expires by itself, so that a dead holder does not block everyone. A paused holder may wake up believing it still has it, so the resource must refuse old numbers.
+gossip | 10 | Gossip | partial-failure | | Each machine regularly tells a few random others what it knows. News reaches all in a logarithmic number of rounds, with no one in charge.
+crdt | 10 | CRDTs | consistency-models, vector-clock | | Data types whose copies can be edited apart and merged in any order with the same result. They need no agreement, and cannot enforce rules that need it.
+sharding | 11 | Sharding | scaling, data-modeling | | Splitting data over machines by a key, so that each holds a part. What spans shards gets harder: joins, transactions, uniqueness.
+shard-key | 11 | Choosing a shard key | sharding | | The key decides which questions touch one shard and which touch all, and whether load spreads. It is the hardest choice to change later.
+hot-partition | 11 | Hot partitions | shard-key | | One key or shard that gets far more than its share. More machines do not help when they cannot share it.
+consistent-hashing | 11 | Consistent hashing | shard-key | about 1/N of keys move | Place keys and servers on one circle so that adding a server moves only the keys it takes over.
+scatter-gather | 11 | Scatter and gather | sharding, tail-latency | | A question sent to every shard and merged. It costs work on all of them and is as slow as the slowest.
+two-phase-commit | 11 | Two-phase commit | sharding, acid | | Ask everyone to promise, then tell everyone to commit. It is atomic, and it blocks if the coordinator dies between the two.
+saga | 11 | Saga | two-phase-commit, idempotency | | A chain of local transactions, each with an undo. There is no moment when all is locked, and there are moments when others see half of it.
+unique-ids | 11 | Unique identifiers | clocks, sharding | | Ids made without asking a central counter. Putting time first keeps an index compact; randomness avoids guessing and hot spots.
+spatial-index | 11 | Spatial index | shard-key, index | | Turning a place into a key, by cells of a grid, so that “near me” becomes a lookup of a few neighbouring cells.
+sli-slo | 12 | Indicators and objectives | percentiles, availability | | An indicator measures what users feel; an objective says how good is good enough. Anything above it is time you may spend on change.
+error-budget | 12 | Error budget and burn rate | sli-slo | 14.4× eats 2% of a month in an hour | The failures an objective allows. The burn rate says how fast you use them, and tells a page from a ticket.
+observability | 12 | Metrics, logs and traces | percentiles | | Metrics say that something is wrong, traces say where, logs say what. Each answers questions the others are bad at.
+tracing | 12 | Distributed tracing | observability | | One id follows a request through every service, and each step records its start and end. It shows what waited for what.
+cardinality | 12 | Cardinality | observability | | The number of distinct label combinations in a metric. Each is a separate series to store, so a user id as a label can sink a monitoring system.
+rollout | 12 | Safe rollouts | blast-radius, error-budget | | Release to a few first, compare, then widen, with a fast way back. Most outages begin with a change.
+migrations | 12 | Expand and contract | rollout, api-evolution | | Change a schema in steps that both old and new code can live with: add, write both, copy, switch reads, stop writing, remove.
+containers | 12 | Containers and orchestration | process-thread, health-check | | A container is a process with its own view of files, network and limits. An orchestrator keeps the number you asked for running somewhere.
+autoscaling | 12 | Autoscaling | containers, utilisation | | Adding machines as load grows. It reacts in minutes, so it handles the daily curve and not the sudden spike.
+multi-region | 12 | Several regions | replication, cap | | Running in more than one place, for distance or for disaster. Every design chooses who may write where, and what is lost when a region goes.
+disaster-recovery | 12 | Recovery objectives | multi-region, durability | | How much data you may lose and how long you may be down. A backup that was never restored is a hope, not a plan.
+erasure-coding | 12 | Erasure coding | replication, durability | 1.5× space instead of 3× | Cut data into pieces and add computed ones, so that any large enough subset rebuilds it. Cheaper than copies, dearer to read and repair.
+cost | 12 | Cost as a constraint | estimation, erasure-coding | | Requests, stored bytes and bytes sent out each have a price. A design is not finished until someone has multiplied them.
+llm-serving | 12 | Serving language models | queueing, utilisation | | Generation makes one token at a time and holds growing memory for each request. The scarce things are GPU memory and the batch slots.
+continuous-batching | 12 | Continuous batching | llm-serving | | Let requests join and leave a batch at every step, so that a long answer does not hold a place for finished ones.
+incident-response | 12 | Incidents and post-mortems | rollout, observability | | Stop the harm first, find the cause second, and write down how the system allowed it, not who did it.

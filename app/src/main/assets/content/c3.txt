@@ -1,0 +1,562 @@
+=== case c-short
+needs: covise-first, cache, queues
+title: The short link, from idea to load test
+strand: 3
+level: 1
+min: 14
+teaches: covise-generate, caching, message-queue
+goal: Take one small system the whole way, and do it at your desk too.
+---
+You want `sho.rt/7Kq2` to lead to a long address, and to count how often that happens. This is Covise's own tutorial project {covisetut}, and the best first system there is: small enough to finish, and with every important question in it.
+
+::num unit=times tol=0.05 concept=estimation
+40 new links a second, 4,000 openings a second. How many reads are there for each write?
+= 100
+That number shapes the design: everything is done for the reader.
+::
+
+::ask unique-ids
+How do you choose the short code?
++ A random or counted number, written with 62 symbols :: Seven symbols are enough for 3.5 trillion. For random ones: a unique constraint and a second attempt.
+- The first letters of the long address :: `https:/`, very popular.
+- The whole SHA-256 of the long address :: Unique, and no longer short.
+::
+
+::task short-code
+
+::ask http-caching
+Answer with 301 (“moved for ever”) or 302 (“for now, over here”)?
+- 301, browsers remember it and you have less work :: And you never hear of the second click.
++ 302, if you want to count and be able to change the target :: The choice of status decides who sees the next request. 301 would be right if you wanted neither.
+- 200 with a link :: One click more for everybody.
+::
+
+## On the canvas
+::arch
+# Step 1: it works
+gw gateway Gateway 0,1
+api server API ×2 1,1
+db db PostgreSQL 2,1
+gw -> api -> db
+# Step 2: opening is quick
+gw gateway Gateway 0,1
+api server API ×2 1,1
+db db PostgreSQL 2,1
+ca cache Redis 2,0
+gw -> api -> db
+api -> ca
+# Step 3: counting does not hold anyone up
+gw gateway Gateway 0,1
+api server API ×2 1,1
+db db PostgreSQL 2,1
+ca cache Redis 2,0
+mq queue RabbitMQ 1,2
+w worker Worker 2,2
+gw -> api -> db
+api -> ca
+api -> mq
+w -> mq
+w -> db
+::
+
+::ask message-queue
+Why not simply count with `UPDATE links SET clicks = clicks + 1` when opening?
++ Each opening would become a write on one row, and popular links would queue up at its lock :: Reading would be as slow as writing.
+- Databases lose count when many people open the same link in one second :: They count well, one after the other.
++ If the database is slow, the visitor waits, although counting does not concern them :: With the queue, the redirect no longer depends on it.
+::
+
+::write
+A handler gets the same click message twice. What goes wrong, and what do you do? (In Covise, handlers are retried up to three times and then go to a dead-letter queue.)
+- The count is one too high
+- Each message carries an id. Save it in the same transaction as the count, with a unique constraint
+- If it exists already, do nothing
+- Or accept it: a click count may be off by one in ten thousand. Decide, and write it down
+::
+
+## At your desk
+::note desk
+1. `npx covise@latest` in an empty folder. Click together the blocks from step 3, or open the design from the bench: *More → Take it to Covise*.
+
+2. **Generate**, then write your three functions in `app/`. What is in `gen/` belongs to Covise and is rewritten.
+
+3. **Run**, create a link, and watch the click travel through the queue on the canvas.
+
+4. **Load**: raise the rate until p95 bends. Which block is red first? Compare with your own estimate.
+
+5. **Chaos**: stop the worker for a minute. Links still open, the queue grows, and shrinks again.
+::
+
+::ask connection-pool
+In the load test, the *worker's* queue grows while the API is fine. What limits it, very likely?
+- RabbitMQ cannot deliver messages quickly enough :: It moves tens of thousands a second.
++ The worker does one small database transaction for each message :: More replicas, or better: take a hundred clicks together and write *one* update.
+- The gateway limits how many messages may pass :: Messages do not pass through it.
+::
+
+## The requirements change
+**Links should expire.** `expires_at` in the table, and the time in the cache must never be longer than that. **Someone uses you for fraud.** Checking when creating, a list of blocked targets, and it must be possible to switch off a link *at once*, so its cache entry has to be deleted. **Ten thousand times more openings.** Then a CDN answers the redirect, and counts come from its logs. The design hardly changes. The place where the answer is given does.
+
+::card http-caching
+301 or 302 for a link shortener that counts clicks?
+= 302. With 301 browsers may remember the target and never ask again.
+::
+
+=== case c-cdn
+needs: edge, ring
+title: Build a CDN
+strand: 2
+level: 3
+min: 12
+teaches: cdn, consistent-hashing, stampede, blast-radius
+goal: Stand between a million visitors and one tired server.
+---
+A customer's server stands in Frankfurt. Their visitors are in Jakarta and São Paulo. You rent space in 100 cities and promise: quick everywhere, and the server can sleep.
+
+::ask dns
+How does a visitor in Jakarta get to *your machine in Jakarta*?
++ **Anycast**: all 100 cities announce the same IP address, and the network takes the shortest way :: When a city fails, it stops announcing, and traffic flows to the next by itself.
++ By DNS: the answer depends on who is asking :: Finer control, but the answer is remembered for a while.
+- The page asks the visitor for the nearest city on the first visit, and remembers the choice in a cookie :: Would you?
+::
+
+## Within a city
+Twenty machines with fast disks. A file should not lie on all twenty.
+
+::ask consistent-hashing
+How does a machine know which one has the file?
+- It asks all the others in the building :: 19 questions per miss.
++ Consistent hashing of the address :: Each machine works it out itself. If one goes, only its share is cold.
+- By a central table of all files :: One more thing that can fail.
+::
+
+::task hash-ring
+
+::ask hit-rate
+100 cities. A rarely wanted file is missing in all of them. How often is the customer's server asked for it?
+- Once, and then the CDN has it :: Only if the cities talk to each other.
++ Up to 100 times, for each expiry :: So put a middle layer in: small places ask one of a few large ones, and only those ask the origin.
+- Never, if the file was there before :: Somebody has to fetch it.
+::
+
+::arch
+# Three layers
+v client Visitors 0,1
+e cdn 100 cities 1,1
+m cdn 5 large places 2,0.4
+o server Customer's server 2,1.6
+v -> e -> m -> o
+::
+
+## Expiry at the same second
+A page that everyone wants expires. In the same millisecond, 3,000 requests miss.
+
+::sim stampede
+
+::write
+Which three rules do you give your machines so that the customer's server notices as little as possible?
+- For one address only one request goes to the origin. All others wait for its answer
+- While fetching, hand out the old version for a few more seconds (`stale-while-revalidate`)
+- If the origin fails, go on with the old version (`stale-if-error`)
+- Do not wait for ever: if the one request hangs, let another try
+::
+
+## “Delete it everywhere, now”
+A customer has published a wrong price. They press *purge*. 100 cities, 2,000 machines, in a second.
+
+::ask gossip
+How do you spread the order?
+- One server calls all 2,000 machines, one after the other, and notes who has confirmed :: And if some are just restarting?
++ As a log: each machine follows a numbered list of deletions, and catches up after a break :: Spread from city to city. A machine that was away for longer than the log reaches back throws away everything it has.
+- Not at all: every copy expires within the hour in any case :: A wrong price for an hour?
+::
+
+## The dangerous part
+All your machines run the same program with the same configuration. In July 2019, one rule for the firewall with an unfortunate regular expression went to all of Cloudflare's machines at once. All processors at 100%, for 27 minutes, everywhere {cf2019}.
+
+::ask rollout
+What do you do so that *your* bad rule harms few?
++ First one machine, then one city, then ten, and stop automatically as soon as errors or CPU rise :: Rules are code, with the same steps as code.
++ A limit for the time a rule may take :: An engine that is guaranteed to finish quickly does away with the whole kind of fault.
+- Test the rule longer and better beforehand, with more real traffic, and then send it to all cities at once as usual :: Testing finds much, though never everything.
+::
+
+::investigate
+A customer writes: “since ten o'clock your cache does nothing any more, our server is on its knees.” The hit rate fell from 96% to 3%. Find the cause, and look at no more than you need.
++ The responses' headers now and an hour ago :: 5 :: Since ten: `Set-Cookie: session=…` on *every* response, images included. Your machines do not cache such answers, so that nobody gets a stranger's session.
+- CPU on your machines :: 5 :: Normal.
++ The customer's list of releases :: 5 :: 9:58: “new consent banner”.
+- Traffic by city :: 10 :: The same everywhere.
+- Your own releases today :: 5 :: None.
+::
+
+The correct rule did its job, and caused an outage. The customer removes the cookie from images, and in future you warn when a hit rate drops suddenly.
+
+::card cdn
+How does anycast bring users to the nearest CDN location?
+= All locations announce the same IP address and routing picks the closest. A failing location withdraws its announcement.
+::
+::card stampede
+What is an origin shield?
+= A middle cache layer that all edge locations ask, so the origin sees one request per expiry instead of one for each location.
+::
+
+=== case c-monitor
+needs: traces, objectives
+title: Who watches the watchers?
+strand: 12
+level: 3
+min: 12
+teaches: observability, cardinality, sli-slo
+goal: Build the system that must still stand when everything else has fallen.
+---
+50,000 servers, each with 200 measurements every ten seconds. You want graphs and alarms.
+
+::num unit=points/s tol=0.03 concept=estimation
+How many points arrive per second?
+= 1000000
+50,000 × 200 ÷ 10. A database that writes one row for each needs a very long breath.
+::
+
+::ask lsm
+What sort of storage fits?
+- A table in PostgreSQL with an index on the series and the time :: A million random inserts a second.
++ In memory, compressed by series, written out in blocks every two hours :: Points arrive in order of time and never change. [Gorilla](doc:p-gorilla) needs 1.37 bytes for each.
+- One small file for each point, in object storage :: Dear me.
+::
+
+::task gorilla
+
+::num unit=GB tol=0.1 concept=cardinality
+10 million series, 26 hours at one point every 10 seconds, 1.4 bytes. How many GB?
+= 131
+9,360 points for each series × 1.4 × 10 million. It fits on a few machines. That is remarkable.
+::
+
+::arch
+# The way of a point
+s server 50,000 servers 0,1
+g gateway Collectors 1,1
+m mem Memory: 26 hours, ×2 2,0
+d disk Archive, coarser 2,2
+a worker Alarm rules 1,0
+s -> g -> m -> d
+a -> m
+::
+
+After a month, nobody needs ten-second points. Keep one for each five minutes, with minimum, maximum, sum and count. **Never only the average**: from averages, neither peaks nor percentiles can be recovered.
+
+::ask percentiles
+You have the p99 of 50 servers. What is the p99 of all together?
+- The average of the 50 values :: Popular, and wrong.
+- The largest of the 50 values :: An upper limit, no more.
++ That can no longer be worked out from these :: Percentiles cannot be added. So send *histograms*, how many requests in which range of time, since these can be added up.
+::
+
+## When an alarm rings
+::ask error-budget
+Which of these alarms may wake a person?
+- “CPU of the payment servers is above 90%, and has been for ten minutes” :: Perhaps the machine is just well used.
++ “In the last hour, 2% of the month's error budget was used” :: People feel it, and it cannot wait ([lesson](doc:objectives)).
+- “A disk on the third database server is 80% full and growing” :: A ticket for tomorrow.
+::
+
+A power failure sets off 4,000 alarms. The person on call gets 4,000 messages and sees nothing. So: group by cause and place, hold back what follows from something already reported, and *say* that it has been held back.
+
+## The most important question
+::ask blast-radius
+Your alarms run on the company's normal cluster, find servers by the company's DNS, and send through the company's mail. What is wrong?
+- Nothing. Using what is already there and well looked after is good engineering :: Usually.
++ If the cluster, DNS or mail fails, everything is silent :: And silence looks like peace. In October 2021 many of Facebook's own tools failed together with the network they were there to repair {fb2021}.
+- It uses capacity that the customers have paid for :: It costs little. That is the temptation.
+::
+
+::write
+Design the smallest possible second system which notices that the first is dead.
+- It runs somewhere else: other provider, other DNS, other way of sending
+- The first sends it a sign of life every minute, through the *whole* chain: measured, evaluated, sent
+- It rings when the sign *does not* come
+- It does nothing else, and is tested every week by leaving out a sign on purpose
+::
+
+**The requirement changes: a team adds `customer_id` as a label.** Ten million series become a billion within an hour. So each team gets a limit. Too many are refused, with a clear message, and only for this one team.
+
+::card percentiles
+Why can percentiles from several servers not be averaged?
+= A percentile loses the distribution. Send histograms, which can be added, and compute the percentile from the sum.
+::
+::card observability
+What is a dead man's switch in monitoring?
+= A regular sign of life through the whole alerting chain to an independent system, which raises the alarm when it stops.
+::
+
+=== case c-infer
+needs: inference, breakers
+title: A chatbot for a million people
+strand: 12
+level: 4
+min: 13
+teaches: llm-serving, continuous-batching, load-shedding
+goal: Share a few very expensive machines fairly.
+---
+You run a chat with a language model. 50 GPUs, and more will not come for six months. A million people use it daily.
+
+::num unit=tokens/s tol=0.1 concept=estimation
+At the peak, 400 questions begin every second. Each answer has 300 tokens on average. How many tokens a second do you have to produce?
+= 120000
+Per GPU 2,400. With a middling model and many people at once that is feasible. With one person at a time (perhaps 50 a second) it is hopeless.
+::
+
+::ask continuous-batching
+What brings the largest gain?
++ Many requests in one pass, put together anew after every token :: From 50 to thousands per second, on the same GPU. See [Orca](doc:p-orca).
+- A second data centre with as many GPUs again :: There are no more GPUs.
+- A quicker web server, and answers sent in a more compact format :: It is not what is waiting.
+::
+
+::sim batch
+
+## Two very different jobs
+**Reading** the question: much computing, all at once. **Writing** the answer: little computing, again and again, with a lot of memory.
+
+::ask tail-latency
+Someone pastes a 100-page document. What do the others in the same batch notice?
+- Nothing, as each request is separate :: They share one GPU.
++ Their text stops for a second :: The pass has to digest the document. Cut long questions into pieces and mix them in between, or read on other GPUs than you write on.
+- They see parts of the document in their answers :: That would be a very different bug.
+::
+
+::arch
+# The way of a question
+u client Chats 0,1
+g gateway Limits, by tokens 1,0
+r server Router 1,1.2
+p gpu Reading 2,0
+w gpu Writing 2,2
+c cache Known beginnings 1,2.3
+u -> g -> r
+r -> p -> w
+r -> c
+::
+
+::ask caching
+Every request begins with the same 2,000 tokens of instructions, and every further question in a chat repeats all that went before. What do you do?
+- Shorten the instructions as far as possible, and let long chats forget their beginning :: Helps too.
++ Keep the KV cache of common beginnings, and send the next question of a chat to the **same** GPU :: Then reading begins where the last one stopped. But beware: always the same GPU makes some of them hot. The router weighs one against the other.
+- Save finished answers, and send them again when someone asks the same question :: Two people hardly ever ask exactly the same.
+::
+
+## Too many
+::ask load-shedding
+Demand is 30% above what you can do. What do you do?
+- Everyone waits :: The queue grows by 120 a second. After ten minutes, 72,000 people are waiting.
++ Decide who waits :: Paying customers first, a short queue, and beyond that an honest “busy now” at once. And for the rest a smaller model, shorter answers. All better than everyone being equally unhappy.
+- Slow down everyone's typing :: To a small extent invisible. After that, irritating.
+::
+
+::ask rate-limiting
+You limit each customer to 60 requests a minute. Why is that a bad measure here?
+- 60 is too few for a business customer :: Perhaps, but that is not the point.
++ One request can have 20 tokens or 100,000 :: So count tokens: a [bucket](doc:limits) from which each request takes what it *costs*. Since you do not know the answer's length beforehand, take an estimate and settle up afterwards.
+- Requests cannot be counted exactly across many servers :: They can.
+::
+
+## The requirements change
+**A GPU dies in the middle of 40 answers.** What had been written is with the user already.
+
+::write
+How do you continue such an answer without starting again? What has to be kept, and where?
+- The text so far, outside the GPU: with the router or in a store
+- Another GPU reads question *and* text so far in one pass, and writes on
+- The user sees a pause of a second or two
+- After several failures in a row on the same question, stop. Perhaps it is the question that kills GPUs
+::
+
+**“Our answers must not be read by others.”** Known beginnings may only be shared within one customer. Otherwise the *time to the first token* gives away whether somebody else has asked the same thing before.
+
+::card llm-serving
+Why limit LLM requests by tokens rather than by count?
+= The cost of a request depends on its tokens and varies by a factor of thousands.
+::
+::card llm-serving
+Why route follow-up questions of a chat to the same GPU?
+= Its KV cache of the conversation is still there, so only the new part must be read.
+::
+
+=== case c-cloud
+needs: orchestration, breakers
+title: Other people's code
+strand: 12
+level: 4
+min: 13
+teaches: containers, bulkhead, blast-radius
+goal: Run a hundred thousand strangers' programs side by side.
+---
+You offer: “Give us your code, and we run it. You pay only while it is running.” A hundred thousand customers do. Some are careless, a few are malicious.
+
+::ask least-privilege
+Is a container enough to keep strangers apart?
+- Yes, that is what they are for :: They are for packing and for keeping order.
++ Not by itself :: All share *one* kernel, and one hole in it opens everything. For strangers, take small virtual machines with a kernel of their own. AWS built Firecracker for this purpose, open source: it starts one in about an eighth of a second.
+- Only with passwords :: From whom?
+::
+
+## The first call
+::seq Caller, Front, Placement, Machine
+# Cold and warm
+Caller -> Front: run f
+Front -> Placement: is a warm one free?
+Placement -> Machine: no: start one | Fetch code, start the machine, start the program: 100 ms to seconds
+Machine -> Front: answer
+Front -> Caller: answer
+Caller -> Front: run f again
+Front -> Machine: straight there | Warm: milliseconds
+::
+
+::ask cost
+You keep each one warm for some minutes afterwards. Why not for ever?
+- They wear out. After some hours each has leaked so much memory that it must be restarted :: They do not.
++ Memory. A hundred thousand sleeping programs × 128 MB are 12.8 TB for nothing :: You decide by what this customer usually does. Whoever comes every hour is worth keeping in mind.
+- For security: a program that never ends could be watched by its neighbours :: A little as well.
+::
+
+## One neighbour too many
+::ask bulkhead
+One customer suddenly sends 50,000 calls a second. What happens to the others?
+- Nothing. Every call runs in a small virtual machine of its own :: The programs are. What about front, network and placement?
++ Without a limit for each customer they suffer :: The *shared* parts fill up. So there are limits for each customer in every shared layer. And **shuffle sharding**: each customer uses 4 of 100 front servers, so hardly anyone has the same four {shuffle}.
+- Theirs get quicker, as everything is warm :: Pity.
+::
+
+::num unit="million combinations" tol=0.03 concept=blast-radius
+How many different groups of 4 can be made out of 100, in millions?
+= 3.92
+100 × 99 × 98 × 97 ÷ 24. If a customer kills all four of theirs, the chance that another has exactly the same four is one in four million. Everyone else still has at least one, and tries again there.
+::
+
+## Full, although machines are empty
+::ask autoscaling
+Machines are 40% used, and yet a large program finds no room. Why?
+- The measurement is wrong, or some machines are not reported :: They are right.
++ Each has a little left, and none has enough in one piece :: Fragmentation, as in memory. Placement by “fullest one where it still fits” keeps whole machines free. On the other hand, it puts many eggs in one basket.
+- It is being held back on purpose as a reserve :: Not on purpose.
+::
+
+## A zone fails
+A third of all machines disappear. All their customers call again at once, and all have to be started *cold*, on the other two thirds, which were already 60% full.
+
+::write
+What would you have needed to do beforehand, and what do you do now?
+- Beforehand: keep a third of the capacity free in each zone, and pay for it
+- Warm ones are already spread over all zones, so that nobody starts from zero
+- Now: limit cold starts, so that they do not choke code storage and network. Let warm ones go first
+- Do *not* try to move everything at once. And no new releases today
+- What starts and stops programs may fail for a while without stopping those already running
+::
+
+::note principle
+**Static stability**: a system should survive a failure *without having to do anything at that moment*. What has to be started, changed or asked just then will fail just then.
+::
+
+::card blast-radius
+What is shuffle sharding?
+= Each customer gets a small random subset of servers. Two customers rarely share the whole subset, so one customer's trouble rarely hits another completely.
+::
+::card disaster-recovery
+What does static stability mean?
+= Enough capacity is already running, so that a failure needs no action from the control plane at that moment.
+::
+
+=== case c-db
+needs: agreement, sagas, regions
+title: One database for the whole world
+strand: 11
+level: 4
+min: 14
+teaches: linearizability, sharding, two-phase-commit, multi-region
+goal: Offer SQL and transactions on five continents, and explain the bill.
+---
+Your bank has customers everywhere, and wants *one* database. Transactions, SQL, no loss when a region fails, quick for everyone.
+
+::ask cap
+Which of these wishes contradict each other?
+- SQL with joins, and transactions over several tables :: They have been getting on for fifty years.
++ No loss when a region fails, and quick writes everywhere :: No loss means: another region has confirmed. That takes as long as light and routers need.
+- None of them. It is only a question of money and enough machines :: Money buys many things, though no quicker light.
+::
+
+## The structure
+The table is one long, sorted strip. Cut it into **ranges** of a few hundred megabytes. Each range is a [Raft](doc:p-raft) group with copies in several places and one leader.
+
+::arch
+# Ranges and their leaders
+a client Europe 0,0
+b client America 0,2
+n1 server Dublin 1,0
+n2 server London 2,0.7
+n3 server Virginia 1,2
+r1 db Ann…: leads in Dublin 2,0
+r2 db Zoe…: leads in Virginia 2,2
+a -> n1 -> r1
+b -> n3 -> r2
+n1 -> n2
+::
+
+::num unit=ms tol=0.1 concept=quorum
+A range has copies in Dublin (leader), London and Virginia. Dublin–London and back 12 ms, Dublin–Virginia 75. What does a write from Dublin cost?
+= 12
+Majority: Dublin and London. Virginia gets it later. So lay the majority close together, and the third copy far away. It protects against the loss of one site, but not against losing the whole of the British Isles.
+::
+
+::ask shard-key
+Where should the leader of Ann's account live?
+- Where there is most room :: Room does not matter to the light.
++ Where Ann is :: Ann's reads need the leader. So the *place* belongs to the key: `(region, account)`. Laws about where data may be kept are easier to meet that way, too.
+- Everywhere :: There is only one leader for each range.
+::
+
+## Two ranges, one transfer
+Ann in Dublin sends Zoe in Virginia €10. Two ranges, two groups.
+
+::sim commit
+
+::ask two-phase-commit
+Two-phase commit stands still when the coordinator dies. How do Spanner and its relatives live with that?
+- They do not use it, and only allow transactions within one range :: They do.
++ Coordinator and participants are each a *replicated group* :: One dead machine is not a dead coordinator. The decision is stored in a range. What remains is time: two trips across the Atlantic.
+- By atomic clocks, which make a coordinator unnecessary :: Those solve another problem, the *order* of transactions.
+::
+
+## Reading in the past
+::ask replication-lag
+A report over all accounts, consistent, without troubling the leaders. How?
+- With locks on everything :: Nobody can pay while it runs.
++ Read “as of ten seconds ago”, from the nearest copy :: Old row versions are kept anyway (MVCC). Ten seconds ago is finished everywhere. Quick, consistent and a little old. Most reads can live with that, and it is the most important tuning knob of all.
+- From one copy that happens to be there :: Consistent within one range, not over all.
+::
+
+::write
+The bank says: “Transfers take 180 ms. Before, with one server, 4 ms.” Explain it, and offer three ways out, with their price.
+- 4 ms had no protection against the loss of the site
+- Keep both accounts in one region where possible: most transfers are domestic
+- Book at once in the sender's region, and credit through a queue: quick, and the money is “on its way” for a second
+- Accept a possible loss of a second when a region fails, and say so in writing
+::
+
+**The requirement changes: a counter “all transfers today”.** One row that every transaction changes. All wait for each other, over an ocean.
+
+::ask hot-partition
+What do you suggest?
+- Move the counter to a quicker region with better disks :: One row, one after another.
++ Count in 100 rows, chosen at random, and add them up when reading :: Or count from the log of transfers. Do not let a statistic slow down payments.
+- Leave the counter out, since nobody needs it exactly :: Somebody important looks at it.
+::
+
+::card multi-region
+Where should the leader of a range live in a global database, and why?
+= Close to those who use its data. Writes and consistent reads go through the leader, so its place decides the latency.
+::
+::card replication-lag
+What is a bounded-staleness or “as of” read good for?
+= It reads a consistent past snapshot from the nearest replica, without asking a leader or taking locks.
+::

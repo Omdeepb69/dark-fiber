@@ -1,0 +1,442 @@
+=== case c-pay
+needs: idempotent, sagas
+title: Moving money
+strand: 6
+level: 3
+min: 14
+teaches: idempotency, saga, event-sourcing
+goal: Build a payment that neither happens twice nor vanishes.
+---
+Your shop takes payment by card through a provider. A wrong picture in a feed is a pity. A wrong amount is a letter from a lawyer.
+
+::ask partial-failure
+You send “charge €50” to the provider. After ten seconds, no answer. What do you know?
+- It failed. Ten seconds is far too long :: You do not know that.
+- It worked, only the answer got lost :: Nor that.
++ Nothing. Perhaps charged, perhaps not :: This third state, **unknown**, is the centre of the whole design. Most payment bugs come from code that knows only two.
+::
+
+::ask idempotency
+What do you do now?
+- Send the same charge again at once, before the customer leaves :: Perhaps €100.
+- Tell the customer that it failed, and offer another way of paying :: And they pay by another route. Again €100.
++ Try again *with the same idempotency key*, or ask the provider for the state :: With the key, the provider recognises the repeat and returns the first result {stripe}. You must have stored the key *before* the first attempt.
+::
+
+::seq Shop, DB, Provider
+# Write first, then act
+Shop -> DB: payment 77: STARTED, key k77
+Shop -> Provider: charge €50, key k77
+Provider -x Shop: ok | The answer is lost. The shop crashes.
+Shop -> DB: what is still STARTED? | After the restart, a job looks.
+Shop -> Provider: charge €50, key k77
+Provider -> Shop: ok, already done
+Shop -> DB: payment 77: DONE
+::
+
+::task idempotency-store
+
+## The books
+::ask event-sourcing
+How do you store that Ann has €100?
+- One field `balance` that you change :: When it is wrong one day, nobody can say why.
++ A list of movements that is only ever added to :: The balance is its sum. And **double entry**: each movement has two sides which add up to zero. −50 from Ann, +50 to the shop. If the sum over everything is not zero, something is broken, and you notice the same day. This is 500 years old.
+- In a cache :: Please, no.
+::
+
+::run
+ledger = []
+def move(text, *parts):
+    assert sum(n for _, n in parts) == 0, "must add up to zero"
+    ledger.extend((text, who, n) for who, n in parts)
+
+move("order 77", ("customer", -5000), ("shop", 4850), ("fees", 150))
+move("refund 77", ("shop", -5000), ("customer", 5000))
+for who in ("customer", "shop", "fees"):
+    print(f"{who:<9}{sum(n for _, w, n in ledger if w == who) / 100:>8.2f}")
+print("all together:", sum(n for _, _, n in ledger))
+::
+
+Amounts in whole cents, never as floating-point numbers. 0.1 + 0.2 is not 0.3 there.
+
+::ask consistency-models
+May you read a balance from a replica that is two seconds behind?
++ To show it, yes :: Say from when it is.
+- To decide whether someone may pay :: Then they could spend the same €100 twice within two seconds.
++ For the monthly report, yes :: Two seconds make no difference to last month.
+::
+
+## Trust nobody, not even yourself
+Every night the provider sends a file with all of yesterday's charges. Compare it with your ledger. This **reconciliation** finds what all your careful code has missed: a charge without an order, an order without a charge.
+
+::write
+The nightly comparison finds 14 charges at the provider for which you have no order. List possible causes, and what the system should do by itself.
+- The program crashed after charging, before writing: complete it, or refund
+- Another system uses the same account with the provider
+- Different days because of time zones: compare again tomorrow
+- Automatically: match what is obvious, refund after a set time, and give a person the rest
+::
+
+## The requirements change
+**A second provider**, because the first is down for an hour every month.
+
+::ask failover
+Provider 1 gives no answer. May you send the payment to provider 2?
+- At once. A second provider is there for precisely this :: Provider 1 may already have charged. Two providers do not know each other's keys.
++ Only when it is certain that the first did not charge :: Refused, or cancelled, or confirmed by asking. “Connection refused” is certain. “Timeout” is not.
+- Never. A payment has to stay with one provider :: For *new* payments always. That is what it is for.
+::
+
+::note covise
+A **Saga** block for the steps charge, reserve, confirm. The service's **idempotency keys** switched on, and the provider behind a timeout and a circuit breaker. The interview question *checkout* is about just this.
+::
+
+::card idempotency
+A charge request times out. What are the possible states, and what do you do?
+= Charged, not charged, and unknown to you. Repeat with the same idempotency key, or ask the provider for the state. Never assume.
+::
+::card event-sourcing
+What is double-entry bookkeeping good for in software?
+= Every movement adds up to zero, so any error shows as a sum that is not zero, and the history explains each balance.
+::
+
+=== case c-ride
+needs: nearby, leases
+title: A car in two minutes
+strand: 11
+level: 3
+min: 13
+teaches: spatial-index, lease, blast-radius
+goal: Bring a moving person and a moving car together, exactly once.
+---
+Someone stands in the rain and taps “call”. You have 50,000 drivers on the road, each reporting their position every four seconds.
+
+::num unit=writes/s tol=0.05 concept=estimation
+How many position reports are there per second?
+= 12500
+50,000 ÷ 4. Each lives four seconds. It would be a waste to write them all to a database's disk just so that somebody can ask “where now?”.
+::
+
+::ask spatial-index
+How do you find the nearest twenty?
+- Work out the distance to all 50,000 drivers, sort them, and take the first twenty :: For each call. At 500 calls a second, 25 million distances.
++ Divide the city into cells, and look in the person's cell and those around it :: Uber published its hexagonal grid for this as H3 {h3}.
+- Send a message to all drivers and take the twenty who answer first :: They are driving.
+::
+
+::task geohash
+
+## Nearest is not quickest
+The nearest car is 200 metres away, on the other side of the river. So for the twenty candidates you work out *travel time* on the road network. That is expensive, which is why only for twenty. Again the funnel: roughly out of many, carefully out of few.
+
+::ask lease
+Two people call at the same moment, and the same driver is best for both. What prevents a double booking?
+- The driver decides which of the two requests on the screen to accept :: They would see two requests and take one. The other person waits for nothing.
++ The driver is *reserved* for the 15 seconds of one offer, by a conditional write :: Only if free. With an end, in case the phone loses contact. One owner at a time, and the storage decides.
+- A lock on the whole city while an offer is out :: Then one trip at a time.
+::
+
+::arch
+# From the call to the car
+p client Passenger 0,0
+d client 50,000 drivers 0,2
+m server Matching 1,0
+l cache Positions by cell 1,2
+r server Routes 2,1
+t db Trips 2,0
+d -> l
+p -> m -> l
+m -> r
+m -> t
+::
+
+## Better together
+::ask cost
+Instead of deciding at once for each call, you collect for two seconds and then match everybody together. What is gained?
+- Nothing, two seconds lost :: Think of two people and two cars.
++ Shorter ways overall :: The first caller takes the nearest car, and the second gets one from far away. Seen together, a small swap saves both. It works only where there are many.
+- Fewer servers :: More, if anything.
+::
+
+## A state for each trip
+::seq Passenger, Trip, Driver
+# One trip, always in exactly one state
+Passenger -> Trip: called
+Trip -> Driver: offer, 15 s
+Driver -> Trip: accepted → ASSIGNED
+Driver -> Trip: picked up → UNDERWAY
+Passenger -> Trip: cancel? | No longer allowed in this state.
+Driver -> Trip: arrived → DONE
+Trip -> Trip: a payment is started, once
+::
+
+::ask state-machine
+The driver's phone sends “arrived” a second time, after a tunnel. And “picked up” arrives after it. What happens?
+- A second payment, since the trip has arrived twice :: Not if the state decides.
++ Nothing. From DONE there is no way to either :: A table of permitted transitions, checked together with the write, makes late and repeated messages harmless.
+- The trip starts again with “picked up” :: The passenger is at home by now.
+::
+
+## The requirements change
+**New Year's Eve.** Ten times as many calls in one hour, all in the centre of one city. Price goes up, more drivers come, some people walk. Technically: whoever is waiting must see that they are waiting. And cells in the centre have to be smaller, since 3,000 drivers stand in one.
+
+**A data centre fails.** Divide by *city*. A trip in Oslo concerns nobody in Lima. If one unit fails, one part of the world is affected. The state of current trips has to be copied, while positions are back by themselves within four seconds.
+
+::write
+The connection between phone and server breaks during the trip. Which parts must go on working, and how?
+- The trip goes on. The phone collects positions and sends them later, with their own times
+- Navigation works with map data that was loaded before
+- The price is calculated on the server from the complete, sorted list
+- “Arrived” is kept on the phone until confirmed, with an id against double delivery
+- The passenger can also end the trip if the driver's phone is dead
+::
+
+::card spatial-index
+Why does a ride service first look in grid cells and then compute routes?
+= The cells reduce tens of thousands of drivers to a few candidates cheaply. Only for those is the expensive travel time worked out.
+::
+
+=== case c-collab
+needs: rumours, push
+title: Two cursors, one sentence
+strand: 10
+level: 3
+min: 12
+teaches: crdt, realtime, consistency-models
+goal: Let people edit the same thing at the same time.
+---
+Two people work on one drawing. One makes the rectangle red, the other blue, in the same second. A third is on a train with no signal, and draws on.
+
+::ask locking
+The simplest solution: whoever opens the file locks it. What is wrong with that?
+- It is unsafe: two people may still get the lock at once :: It is the safest of all.
++ Nobody else can work, and someone always goes to lunch with the lock :: For contracts it may be right. For drawing together, it kills the product.
+- Taking a lock makes opening the file too slow :: Quick enough.
+::
+
+## Three schools
+::table
+ | how | price
+**Lock** | one at a time | no togetherness
+**Operational transformation** | the server rewrites operations: “insert at 5” becomes “at 7”, as two were inserted before | proven for text (Google Docs), and hard to get right
+**CRDT** | data built so that merging always works | works without a server, needs more memory
+::
+
+::ask crdt
+What does Figma do?
+- A pure CRDT for the whole document :: Close, but no.
++ Something simpler *inspired* by them :: A server puts changes in order, and for each property of each object the last one wins {figma}. With a central server you do not need everything that a CRDT carries around for life without one.
+- Locks for each object :: No.
+::
+
+::seq Ann, Server, Bo
+# Red and blue
+Ann -> Ann: red, shown at once | Do not wait for the server. It has to feel immediate.
+Bo -> Bo: blue, shown at once
+Ann -> Server: rect 4: colour red
+Bo -> Server: rect 4: colour blue
+Server -> Ann: rect 4: blue | It came last, so blue it is.
+Server -> Bo: rect 4: red | Bo ignores it: Bo's own blue has not been confirmed yet.
+Server -> Bo: your blue is confirmed
+::
+
+::ask consistency-models
+Why does Bo ignore the red?
+- By mistake: a message overtook another, and nobody noticed. It will be corrected at the next loading :: On purpose.
++ Bo's own change is still on the way, and it will be applied *after* the red :: Showing red now would only flicker. Your own unconfirmed changes are the best guess of the future.
+- Because Bo's screen always prefers Bo's own taste to that of others :: That may be true too.
+::
+
+One changes the *colour*, the other the *width*: both survive, because the last one wins **per property**, not per object. How finely you cut decides how often people get in each other's way.
+
+## Where does the file live?
+One process for each open document, holding it in memory. Everyone who edits is connected to it.
+
+::ask durability
+The process crashes. What have people lost?
+- Everything since the file was opened this morning :: Not if you had thought ahead.
++ What was not saved yet, unless there is a log of changes :: Write each change to a log at once, and the whole drawing only now and then. You know the combination from [databases](doc:wal).
+- Nothing, since all the browsers still have it :: Partly true, and a help when recovering. Do not rely on it.
+::
+
+::write
+The person on the train comes back after two hours with 300 changes. In the meantime others have deleted a layer in which 40 of them lie. What should happen, and what do you show?
+- First load the current state, then apply one's own changes on top again
+- The 40 have no place. Do not drop them silently: restore the layer, or put them in a separate place
+- Show what has happened, with a way back
+- Think of the *intention*. Deleting an empty layer is different from deleting someone's work
+::
+
+::note limit
+The last one wins for **text** too? “cat” to “cats” and to “cart”: one of them would lose. For text you need OT or a text CRDT. Figma treats text simply, as a single value, and says so.
+::
+
+::card crdt
+How does Figma resolve conflicting edits?
+= A central server orders the changes, and the last write wins for each property of each object. Clients keep showing their own unconfirmed changes.
+::
+
+=== case c-recs
+needs: search, streams
+title: What would you like to see next?
+strand: 4
+level: 3
+min: 11
+teaches: vector-index, degradation, event-time
+goal: Bring a model into a page that has 200 ms.
+---
+A shop with 5 million articles wants “for you” on the first page. The data team has a model that is excellent, and takes 2 ms for one article.
+
+::num unit=seconds tol=0.05 concept=estimation
+How long would it take for all 5 million?
+= 10000
+Almost three hours, for one visitor. So the model can only ever judge a few.
+::
+
+::ask vector-index
+Who chooses the few?
+- Chance :: Then even a perfect judge sees only junk.
++ A cheap search :: Articles and visitors as points in a space, and take the nearest 500. With an approximate index in a few milliseconds. YouTube described this in 2016 as candidate generation and ranking ([paper](doc:p-ytrec)).
+- The best sellers for everyone :: As one of several sources, yes.
+::
+
+::arch
+# During the visit
+v client Visitor 0,1
+s server Page 1,1
+f cache Latest behaviour 1,0
+n search Neighbours: 500 2,0
+m gpu Model: best 20 2,2
+v -> s -> f
+s -> n
+s -> m
+# At night and all day
+e log Clicks (Kafka) 0,1
+t worker Training 1,2
+b worker New vectors 1,0
+n search Neighbours: 500 2,0
+m gpu Model: best 20 2,2
+e -> t -> m
+e -> b -> n
+::
+
+::ask tail-latency
+Neighbours 15 ms, model 500 × 2 ms. That is a second. The page has 200 ms. What now?
++ Calculate all 500 *together* in one batch :: On a GPU, or with a matrix on a CPU, that takes about as long as a few.
++ Judge only the 100 best :: Measure whether anyone notices.
+- Show a loading sign, and wait the second :: People leave.
+::
+
+::ask degradation
+The model service does not answer. What does the first page show?
+- An error, so that people know what is going on :: For a decoration?
++ The best sellers from the cache, without a word :: Nobody misses what they never saw. But *count* how often it happens, or it will be the permanent state one day, and nobody notices.
+- An empty space where the articles would be :: An empty shelf.
+::
+
+## The trap in the data
+::ask event-time
+For training, you join each purchase with the visitor's features: “has bought 12 things”. From which moment must this number be?
+- From today, since it is the most exact :: Then the model learns from the purchase itself.
++ From the moment *before* the purchase :: Otherwise the future leaks into the training. In tests the model is brilliant, and live it is mediocre. This is the most common mistake in such projects.
+- It does not matter, as long as it is always the same day :: It decides everything.
+::
+
+::write
+Live, the new model sells 3% more than the old one. Your colleague wants to switch it on for all. What do you ask first?
+- Were both shown *at the same time* to randomly chosen visitors?
+- How many, and how large is the chance that it is luck?
+- What else has changed: returns, speed of the page, the share of discounted goods?
+- Does it show new articles at all, or only what sold well before?
+- Is there a way back, and who watches in the first week?
+::
+
+::note covise
+**Qdrant** as a vector block, Kafka for behaviour, Redis for the features. The training itself is outside what Covise generates.
+::
+
+::card vector-index
+What is training–serving leakage in a recommender?
+= Using feature values from after the event being predicted. The model looks brilliant offline and disappoints live.
+::
+
+=== case c-storage
+needs: cheap, sharding
+title: A place for a trillion files
+strand: 11
+level: 4
+min: 14
+teaches: erasure-coding, sharding, durability
+goal: Promise that nothing is ever lost, on disks that die daily.
+---
+You build object storage: `PUT` a file under a name, `GET` it years later. The promise is eleven nines of durability: with ten million files, you lose one in ten thousand years.
+
+::num unit=disks tol=0.1 concept=availability
+You have 100,000 disks. In a year, 2% die. How many die on an ordinary day?
+= 5.5
+A dead disk is not an event but a daily chore. So nothing that happens then may need a person.
+::
+
+::ask durability
+When exactly are three copies lost?
+- When three disks of the fleet die within the same year :: The first would long have been rebuilt.
++ When the third dies *before* the first has been rebuilt :: So the time for rebuilding is the lever. Twice as quick means many times safer.
+- Never, since three at once is as good as impossible :: Rarely.
+::
+
+::ask erasure-coding
+One dead disk has 20 TB. At 200 MB/s, copying takes 28 hours. How can it be quicker?
+- A quicker disk :: A little.
++ Spread the pieces :: What was on this disk has partners on *thousands* of others. All of them rebuild a little, at the same moment. 28 hours become minutes. A disk is not the twin of another. S3 describes this spreading in detail, for load as well as for safety {s3}.
+- Rebuild nothing, there are two more :: Until there is one.
+::
+
+## Two systems under one name
+::arch
+# Names and contents
+c client Client 0,1
+g gateway Front 1,1
+i db Index: name → pieces 2,0
+d disk Pieces on 100,000 disks 2,2
+g -> i
+c -> g -> d
+::
+
+The **index** says where the pieces are: small, changed often, must be strictly right. The **pieces** are large, never changed, and may lie anywhere. So different designs suit the two.
+
+::ask shard-key
+The index is divided by ranges of names, so that listing by prefix is quick. A customer writes all files as `2026-12-30/…`. What happens?
++ All writes hit the same range :: A hot spot. The system notices and splits the range. That takes some minutes, during which it answers “slow down”.
+- Nothing, there are many machines :: One range, one place.
+- The files get lost :: No.
+::
+
+::ask erasure-coding
+Ten pieces plus four. Is it wise for files of 2 KB?
+- Yes. 1.4 times the space is always better than three times, whatever the size of the file is :: Fourteen disk accesses for 2 KB.
++ No. Either keep copies for small ones, or put many into one large file first and cut that :: [Haystack](doc:p-haystack) has shown how.
+- The question does not arise: files of 2 KB hardly occur in a store for photos and videos :: Most of them are small.
+::
+
+## Bits that turn over by themselves
+A disk returns wrong bytes without saying anything. Rare, but you have a trillion files. So: store a checksum with each piece, check when reading, and have a quiet process read *everything* once every few weeks. The [end-to-end argument](doc:p-endtoend): calculate the checksum at the client, and check it there.
+
+::write
+A bug in a new version writes wrong checksums. Eleven nines do not help against that. What does?
+- Release in one zone first, then slowly on. Never everywhere on one day
+- Old and new code check each other for a while
+- Deleting is only marking. Real deletion comes days later
+- Old versions of the index can be restored
+- Different code paths for writing and checking
+::
+
+**The requirement changes: “someone has deleted everything, by mistake”.** Durability protects against disks, not against people. For that there are versions, deletion locks, and a copy in another account with other keys.
+
+::card durability
+On what does the durability of replicated storage mainly depend?
+= On how quickly lost pieces are rebuilt. Data is lost only if further failures come before the repair is finished.
+::
+::card erasure-coding
+Why are objects' pieces spread over thousands of disks?
+= After a failure all of them take part in rebuilding, so it takes minutes and not days, and load is spread evenly.
+::

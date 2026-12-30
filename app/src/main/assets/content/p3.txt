@@ -1,0 +1,793 @@
+=== paper p-spanner
+needs: sagas, agreement, transactions
+title: Spanner: Google's Globally-Distributed Database
+short: Spanner
+source: spanner
+strand: 10
+level: 4
+min: 14
+from: p-bigtable, p-paxos, p-lamport
+goal: Make waiting for the clock into a tool.
+---
+Google's advertising ran on MySQL, split by hand. The last re-split had taken **over two years**. [Bigtable](doc:p-bigtable) offered no transactions, and teams were building around that everywhere. The authors write that it is better to let programmers deal with slow transactions than to always code around their absence {spanner}.
+
+## The structure
+Data is divided into groups. Each group is a [Paxos](doc:p-paxos) group with copies in several data centres. A transaction inside one group needs only that. Across groups, a two-phase commit runs in which each participant is itself a Paxos group, so that it practically never vanishes.
+
+That much is careful engineering. The leap is what follows.
+
+::ask linearizability
+You want to read the whole database, on all continents, exactly as it was at **one instant**, without locks. What do you need?
+- A very fast network :: Nothing stands still while you travel.
++ Timestamps that agree with the real order :: If T1 had finished before T2 began, T1's number must be smaller. Then “everything with a number up to *t*” is a consistent picture.
+- One single machine that hands out numbers :: It would do, and every transaction in the world would have to travel to it.
+::
+
+## A clock that admits what it does not know
+**TrueTime** does not answer “it is 12:00:00.000”. It answers “it is between *earliest* and *latest*”. GPS receivers and atomic clocks in every data centre keep the interval small, a few milliseconds, and the true time is guaranteed to be inside.
+
+::seq Leader, TrueTime, Client
+# Commit wait
+Leader -> TrueTime: now?
+TrueTime -> Leader: between 100 and 107
+Leader -> Leader: timestamp = 107 | Certainly not in the past.
+Leader -> Leader: wait… until *earliest* is above 107
+Leader -> Client: committed | Now 107 is in the past for every clock in the world.
+::
+
+::ask clocks
+Why does waiting achieve the right order?
+- The other groups use the time to catch up with this write, so that all are at the same point :: They have nothing to catch up with.
++ Anyone who starts *after* the answer gets a timestamp above 107 for certain :: No message between the two transactions is needed. The waiting replaces it.
+- It gives Paxos time to reach the slower replicas as well :: Paxos usually runs at the same moment, so that the waiting costs hardly anything on top.
+::
+
+::num unit=ms tol=0.08 concept=clocks
+The uncertainty ε is 4 ms on either side of the true time. How long is the wait, roughly?
+= 8
+Twice ε: the timestamp lies ε ahead, and you wait until even the slowest possible clock has passed it. If a clock master fails and ε grows, the *database* gets slower. It never gets wrong.
+::
+
+::note idea
+Uncertainty about time does not have to be hidden. If you can put a number on it, you can wait it out.
+::
+::note assumption
+The bound holds. The authors compare broken clocks with broken processors in their fleet: bad processors were six times more frequent.
+::
+::note limit
+Every write pays for a trip between data centres. And transactions which change the same row take turns: one row changes only a few dozen times a second with distant copies.
+::
+::note today
+CockroachDB and YugabyteDB build similar things without atomic clocks, with hybrid clocks, and have a reading transaction start again if it lands in the zone of doubt. Amazon's Time Sync now offers clock bounds to anyone, too.
+::
+
+::card linearizability
+What is commit wait in Spanner?
+= The leader waits until its timestamp is certainly in the past everywhere before it answers. So later transactions always get larger timestamps.
+::
+::card clocks
+What does TrueTime return, and why is it useful?
+= An interval that is guaranteed to contain the true time. A known uncertainty can be waited out.
+::
+
+=== paper p-memcache
+needs: cache, stale
+title: Scaling Memcache at Facebook
+short: Memcache
+source: memcache
+strand: 8
+level: 3
+min: 13
+goal: See what happens to “just put a cache in front” when a billion people come.
+---
+One popular page needed on average **521** different things from the cache. Thousands of web servers asked hundreds of cache servers. Everything that can go wrong with caches, at Facebook had gone wrong {memcache}.
+
+The basic pattern is the one from the [lesson](doc:cache): read the cache, on a miss ask the database and store. On a change, write the database and **delete** the cached value.
+
+::ask invalidation
+Why delete, and not store the new value at once?
+- A delete command is shorter, and there are billions of them :: By a few bytes.
++ Deleting twice does no harm, and the order does not matter :: Two updates that overtake each other could leave the *older* value for ever.
+- The cache cannot overwrite a value that is being read :: It can.
+::
+
+## The stale value that stays
+::seq Web 1, Cache, DB, Web 2
+# Everything correct, and yet wrong
+Web 1 -> Cache: get x
+Cache -> Web 1: miss
+Web 1 -> DB: read x
+DB -> Web 1: old | Web 1 is held up for a moment.
+Web 2 -> DB: x = new
+Web 2 -> Cache: delete x | There is nothing to delete yet.
+Web 1 -> Cache: set x = old | And that remains.
+::
+
+::note idea
+The **lease**. With a miss, the cache hands out a token. Only with a valid token can you store. A delete in between makes the token invalid. So web 1 is refused.
+::
+
+The same token stops the stampede: the cache gives out only one every ten seconds for each key. Whoever comes in between is told to wait a moment, and usually finds the value there. In one test, the peak load on the database fell from **17,000 to 1,300** queries a second.
+
+::sim stampede
+
+## Too many answers at once
+A web server asks a hundred caches at the same moment. All answer at the same moment. The switch in front of it overflows. This is called **incast**. The answer comes from [TCP](doc:p-jacobson): a window that limits how many questions may be open.
+
+## When caches fail
+::ask metastable
+Two of a hundred cache servers die. Why not spread their keys over the other 98?
+- It takes too long to work out where each of the keys belongs afterwards :: It would be quick.
++ One of the keys may be so popular that it drags its new server down, and then the next :: Failure would wander from one to another. Facebook keeps a small spare group called **Gutter**, about 1% of the servers, which fills up for the dead ones and expires quickly.
+- The other 98 have no room left for the keys of the two that died :: Usually they do.
+::
+
+## Across continents
+One region has the main database, the others have followers which lag behind. If someone writes far away and reads at home at once, they would see the old. So a **marker** is set first: “whoever finds this should ask in the main region”.
+
+::note assumption
+Being a little out of date is all right. Reading is a hundred times more frequent than writing.
+::
+::note limit
+It takes many special rules in every client. [TAO](doc:p-tao) moved the logic into the cache itself, since it knows the shape of the data.
+::
+::note today
+Leases are found as “single flight” or “request coalescing” in many libraries. Gutter's thought, *do not pass the load of the dead on to the living*, is worth a look in every design.
+::
+
+::write
+Your product caches prices. Now and then an old price stays until the cache entry expires. Describe the likely cause, and two remedies.
+- A read that began before the change stores its old value after the delete
+- A lease or version: only store if nothing has been deleted since
+- A short expiry limits the damage
+- Compare versions: the database row's version goes into the cache, and an older one never replaces a newer
+::
+
+::card invalidation
+How do memcache leases prevent stale values?
+= A miss hands out a token. A delete invalidates it, so the late write of an old value is refused.
+::
+::card stampede
+What is the Gutter pool for?
+= A small spare pool takes over for failed cache servers, so their load neither falls on the others nor on the database.
+::
+
+=== paper p-raft
+needs: agreement
+title: In Search of an Understandable Consensus Algorithm
+short: Raft
+source: raft
+strand: 10
+level: 3
+min: 15
+from: p-paxos, p-flp
+goal: Take a consensus algorithm apart that was built to be understood.
+---
+[Paxos](doc:p-paxos) had been the standard for ten years, and hardly anyone could explain it. Diego Ongaro and John Ousterhout struggled with it themselves, and then made *being understood* the goal of a new algorithm. They even tested it: of 43 students who learned both, **33** answered questions about Raft better {raft}.
+
+::note idea
+Split it into three questions that can be understood separately: **Who leads? How does the log get copied? What can never happen?** And reduce the number of states the system can be in. There are no holes in a log, and entries flow only from the leader.
+::
+
+## Who leads
+Followers wait to hear from a leader. After 150 to 300 ms of silence, a **random** time for each, one stands for election with a new term number. Whoever gets a majority leads.
+
+::ask raft
+The authors first tried a ranking: the better candidate wins. Then they threw it out in favour of chance. Why?
+- Chance is faster, as nobody has to compare anything with the others :: A little slower, perhaps.
++ The ranking had one corner case after another, and each repair made a new one :: With chance, there is hardly anything to think about. An unusual reason for a design decision, and an honest one.
+- Rankings are unfair: the same server would win every time :: Servers do not mind.
+::
+
+::sim raft
+
+## Copying the log
+The leader sends entries together with the *index and term of the one before*. If that does not match, the follower refuses, and the leader goes one step back until it does. Then all that follows is overwritten.
+
+::task raft-commit
+
+## Figure 8, the famous one
+An entry lies on a majority. Is it safe? **Not always.**
+
+::seq S1, S2, S3, S5
+# On a majority, and overwritten all the same
+S1 -> S2: term 2: entry at place 2
+S1 -> S1: crashes | S5 becomes leader in term 3 with votes from S3 and S4.
+S5 -> S5: term 3: a *different* entry at place 2, only at itself. Crashes
+S1 -> S3: term 4: S1 leads again and copies the old entry. Now it is on three of five
+S1 -> S1: crashes
+S5 -> S3: term 5: S5 has a newer last term, wins, and overwrites it
+::
+
+So: a leader counts copies only for entries **of its own term**. If one of those is safe, everything before it is safe too.
+
+::ask raft
+A new leader takes over, and at the moment nobody writes. There are entries from the old term on all machines. When will they be committed?
+- At once, since they are on all machines already :: The leader may not conclude that.
++ As soon as the first entry of its own term is on a majority :: Which is why a new leader begins with an empty entry of its own.
+- Never. The new leader has to throw them away :: That would be sad.
+::
+
+## What can never happen
+Five properties, and the last is the goal: if one machine has applied an entry at a place, no other ever applies a different one there. The proof goes like this: a committed entry is on a majority. A winner needs a majority. Someone was in both, and would not have voted for a candidate that lacks the entry.
+
+::task raft-vote
+
+::note assumption
+Machines crash and return, with what they had on disk. Nobody lies. Timing matters only for progress, never for correctness.
+::
+::note limit
+One leader does everything, so it is the limit. Reading also needs care: a cut-off leader could give old answers, so it first checks with a majority that it still leads.
+::
+::note today
+etcd, and with it Kubernetes, Consul, CockroachDB, TiKV, Kafka's KRaft. When changing the membership, a bug was found a year later in the simplified version, and corrected on the mailing list. Even an understandable algorithm wants testing.
+::
+
+::card raft
+What does the leader send with each new entry to keep logs equal?
+= Index and term of the entry before. If they do not match, the follower refuses, and the leader goes further back.
+::
+::card raft
+Why does a Raft leader not count copies for entries from an older term?
+= Such an entry can be on a majority and still be overwritten by a leader with a newer last term (Figure 8).
+::
+
+=== paper p-simpletesting
+needs: silence
+title: Simple Testing Can Prevent Most Critical Failures
+short: Simple testing
+source: simpletesting
+strand: 7
+level: 1
+min: 8
+goal: Look where the accidents really are.
+---
+How do big distributed systems fail? You expect subtle races among dozens of machines. Researchers in Toronto took 198 real, serious failures from Cassandra, HBase, HDFS, MapReduce and Redis, and looked at each by hand {simpletesting}.
+
+::ask partial-failure
+In the failures that brought down the *whole* system, how often did it begin with an error that the software had noticed, and then handled wrongly?
+- In about 10% :: Far from it.
+- In about half :: More.
++ In 92% :: The alarm had gone off. The part that was to react was broken.
+::
+
+And of these, 35% were trivial: the handler was empty, or only wrote to the log. Or it caught *everything* and shut down the cluster. Or it contained the comment `TODO`.
+
+::code java
+} catch (RebootException e) {
+    // TODO
+    LOG.info("Shut down error");
+}
+::
+
+::note idea
+The code for the bad day is run only on bad days. It is written last, tested least, and has to work when everything else does not.
+::
+
+## Good news
+**Three machines** at most were needed to reproduce 98% of the failures. In 77% a unit test would have been enough. In most cases no more than three events were needed, in the right order. So you do not need a cluster of a hundred to find them.
+
+The authors wrote a small tool which looks for just three patterns: empty handlers, catching too much and then aborting, and `TODO` or `FIXME`. In nine systems it found 121 new faults and 379 bad practices.
+
+::write
+Search a project of yours for places that catch errors. For three of them, answer: what happens really if this occurs, and who will hear of it?
+- Is it swallowed, although the caller believes it had worked?
+- Is too much caught, including programming errors?
+- Has this line ever run in a test?
+- For a call to the network: what happens on the third failure in a row?
+::
+
+::note assumption
+Failures that were reported and repaired, in four systems written in Java and one in C. What nobody could explain is missing.
+::
+::note limit
+92% speaks of *catastrophic* failures, those that hit everybody. Slow, partial or wrong answers have other patterns: see [gray failure](doc:p-gray).
+::
+::note today
+Linters now warn of empty handlers. Fault injection in tests, from a mocked `OSError` to [Jepsen](doc:gamedays), does the rest. Covise's Chaos tab serves this purpose for a design on your own machine.
+::
+
+::task bug-pool
+
+::card partial-failure
+What did Yuan et al. find about catastrophic failures?
+= 92% came from wrong handling of errors that had been explicitly signalled, and about a third of those from trivial mistakes.
+::
+::card chaos-engineering
+How many machines are enough to reproduce most serious failures of distributed systems?
+= Three or fewer, for 98% of the failures studied.
+::
+
+=== paper p-tail
+needs: tail
+title: The Tail at Scale
+short: Tail at scale
+source: tail
+strand: 7
+level: 2
+min: 10
+from: p-mapreduce
+goal: Build a fast whole from parts that are sometimes slow.
+---
+You make a server so good that only one request in a hundred takes a second. Then a page asks a hundred of them at once. In **63%** of pages, at least one is slow {tail}.
+
+::num unit=% tol=0.03 concept=tail-latency
+Check it: the chance that at least one of 100 is slow, if each is slow with 1%?
+= 63.4
+1 − 0.99¹⁰⁰. The rare case for the part is the normal one for the whole.
+::
+
+::ask tail-latency
+Can you not just remove the causes?
+- Yes, with enough care :: The authors tried, at Google.
++ Not all of them :: Neighbours on the same machine, cleaning up in the background, queues, throttling, energy saving. Just as you cannot make all disks unbreakable, you cannot make all of them always fast. So you build *tail-tolerant* systems, as you build fault-tolerant ones.
+- Yes, with better hardware :: Better, never free of it.
+::
+
+::note idea
+Tolerate slowness as you tolerate failure: with a second copy. You have it anyway, for safety.
+::
+
+## Within one request
+**Hedged request.** Ask one copy. If there is no answer after a time that 95% stay under, ask a second, and take the first. In the paper's example: 1,000 values from 100 servers, with a second question after 10 ms. The 99.9th percentile fell from 1,800 ms to **74**. The additional requests: 2%.
+
+**Tied requests.** Ask two at once, and tell each about the other. Whoever begins cancels the other's. This helps with the most common cause, a queue in front of the server.
+
+::sim tail
+
+::ask hedging
+What happens with hedging if *everything* is slow, because of overload?
+- It helps twice as much, since there are more slow requests to rescue :: Look at the additional requests.
++ Suddenly every request crosses the limit and is doubled, just when there is no room :: So cap it: at most 5% additional ones, say. And only for what may be done twice.
+- Nothing changes: both copies are equally slow, and the first one wins :: Sadly not.
+::
+
+## Over a longer time
+**Smaller pieces**: 20 for each machine, so that you can move a little of the load at a time. **More copies** of what is popular. **Probation**: a slow machine gets no work for a while, only a quiet test now and then. Removing it makes the whole *faster*.
+
+And one that surprises: **good enough**. A search which has heard from 99.9% of the machines answers, rather than waiting for the last. Hardly anyone notices what is missing.
+
+::note assumption
+Reading, mostly, and with several copies. Slowness that strikes the copies independently.
+::
+::note limit
+Writing is easier in one respect: a [quorum](doc:quorums) hides the slowest anyway.
+::
+::note today
+gRPC and Envoy offer hedging as a setting. DynamoDB, Cassandra (“speculative retry”) and many CDNs use it.
+::
+
+::card hedging
+What is a hedged request, and when is it sent?
+= The same request to a second replica, sent when the first has not answered within about the 95th percentile. The first answer counts.
+::
+::card tail-latency
+What is a tied request?
+= Two copies are queued at once and know of each other. The one that starts cancels the other.
+::
+
+=== paper p-dataflow
+needs: streams
+title: The Dataflow Model
+short: Dataflow
+source: dataflow
+strand: 9
+level: 3
+min: 12
+from: p-mapreduce
+goal: Calculate correctly with data that never ends and comes late.
+---
+Someone watches a video on the underground. No signal. The advertisements they saw are reported an hour later. In which hour do they belong? And have you billed that hour already? {dataflow}
+
+::ask event-time
+Two times belong to each event. Which should decide on the hour?
++ When it *happened* :: Event time. That is what the customer means.
+- When it *arrived* :: Processing time. Easy, and wrong by an hour here. A restart of your system would then look like a rush of advertising.
+- The average :: No.
+::
+
+## Before this
+Either **batch**: wait until the day is over and calculate everything. Right, and late. Or **streams**: quick, and wrong with late data. Many did both and compared, the “Lambda architecture”, with two programs which should give the same answer and did not.
+
+::note idea
+Do not ask “batch or stream?”. Data is never complete; at some point you *decide* to answer. Four questions, each with a setting of its own.
+::
+
+::table
+question | meaning | example
+**What** is calculated? | the function | sum per customer
+**Where** in event time? | the windows | each hour; or a session, with a 30-minute pause
+**When** do we answer? | triggers | at the watermark, and then every minute
+**How** do later answers relate? | replace, add, or take back and send anew | new total: 14 instead of 12
+::
+
+## The watermark
+A line saying: “I think we have everything up to 12:00.” It follows from what has been seen so far, so it is a **guess**. Too fast, and late data is missed. Too slow, because of one straggler, and all the answers wait.
+
+::ask event-time
+The watermark cannot be both quick and certain. What does the paper suggest?
+- A better algorithm for the watermark :: It cannot know what a phone underground has saved up.
++ Answer several times :: Early and marked as provisional, at the watermark, and again when something comes late. Cost, delay and correctness become three knobs, and each use turns them differently. Billing waits. A dashboard does not.
+- Throw late data away :: One of the settings, for some.
+::
+
+::task tumbling-window
+
+::seq Phone, System, Report
+# One window, three answers
+Phone -> System: 12:01, 12:20, 12:40
+System -> Report: 12–13 h: 3 (early) | A trigger after each minute.
+Phone -> System: 12:55
+System -> Report: 12–13 h: 4 (on time) | The watermark passes 13:00.
+Phone -> System: 12:30, from the underground, at 13:45
+System -> Report: 12–13 h: 5 (late, replaces 4)
+::
+
+::note assumption
+Events carry the right time. A phone with a wrong clock spoils it.
+::
+::note limit
+Whoever receives the answers has to cope with corrections. That is the part which most tools leave to you. And state for open windows takes memory until you dare to forget them.
+::
+::note today
+Apache Beam implements the model. Flink's windows, triggers and watermarks follow it closely, and Kafka Streams knows “grace periods”. The authors' phrase that streaming is not less exact than batch has won through.
+::
+
+::card event-time
+What is a watermark?
+= A guess that all events up to a certain event time have arrived. It decides when a window is answered.
+::
+::card stream-processing
+Which four questions does the Dataflow model ask?
+= What is calculated, where in event time, when it is answered, and how later answers relate to earlier ones.
+::
+
+=== paper p-borg
+needs: orchestration
+title: Large-scale Cluster Management at Google with Borg
+short: Borg
+source: borg
+strand: 12
+level: 2
+min: 11
+from: p-chubby
+goal: See where Kubernetes comes from, and what it changed.
+---
+For more than ten years, nearly everything at Google ran on Borg, and nobody outside was allowed to know. In 2015, a year after Kubernetes had been released, came the paper {borg}.
+
+You hand over a description: *this program, 500 times, with half a core and 1 GB each*. Borg finds machines, starts, watches, starts again. A **cell** is about 10,000 machines, run as one.
+
+::ask containers
+Users of a mail service and a nightly calculation run on the *same* machines. Is that not dangerous for the mail?
+- Yes, that is why Google separates them :: Google mixes them on purpose.
++ Only if both had the same rights :: When it gets tight, the calculation is thrown out. It has lower priority and simply starts elsewhere. The paper measured: separating them would need 20–30% more machines.
+- No, machines are never full :: They should be. Empty ones cost money.
+::
+
+::note idea
+Services *reserve* more than they use, for safety. Borg estimates what they will really need and lends the rest to work that can be thrown out at any time. Safety for some and cheapness for others come from the same machine.
+::
+
+## How it works
+::arch
+# A cell
+u client You 0,1
+bm server Borgmaster ×5 1,1
+st disk State, by Paxos 1,2
+a1 server Borglet 2,0
+a2 server Borglet 2,1
+a3 server Borglet 2,2
+u -> bm -> st
+bm -> a1
+bm -> a2
+bm -> a3
+::
+
+Five copies of the **Borgmaster** agree on the state by [Paxos](doc:p-paxos). A separate scheduler assigns tasks to machines: first, which *can*? Then, which is *best*? The **Borglet** on each machine starts and reports.
+
+::ask blast-radius
+The whole Borgmaster fails. What happens to the running programs?
+- They stop, since nobody is looking after them :: That would be a second disaster.
++ They go on. Only nothing new is started or replaced :: The control plane may fail without the data plane noticing. This separation is worth copying in any design.
+- They move to another cell with a working master :: They know nothing about it.
+::
+
+## What they would do differently
+The end of the paper is the most valuable part. **Jobs as the only way of grouping** was too rigid, so Kubernetes has *labels*. **One IP address for each machine** meant that programs had to share ports, so Kubernetes gives each *pod* its own. **Too many options for experts** made it hard for everybody else.
+
+And what proved good: groups of tasks that belong together (pods), cluster management as more than starting programs, and showing users the inside so that they can help themselves.
+
+::note assumption
+All programs belong to one company, are linked statically and are built to be killed and moved.
+::
+::note limit
+Mixing works through fine control of neighbours: memory bandwidth, caches. Without it, the tail of the important service suffers.
+::
+::note today
+In Kubernetes you find *requests* and *limits*, priorities and preemption, and etcd in Paxos's place. Most companies use far less of their machines than Borg does.
+::
+
+::card containers
+What did Borg gain by mixing production and batch work on the same machines?
+= Separating them would have needed 20–30% more machines. Batch work uses what services reserve but do not use, and is evicted when needed.
+::
+::card blast-radius
+What happens to running tasks when the Borgmaster fails?
+= They keep running. Control plane and data plane are separate.
+::
+
+=== paper p-maglev
+needs: balancer, ring
+title: Maglev: A Fast and Reliable Software Network Load Balancer
+short: Maglev
+source: maglev
+strand: 11
+level: 3
+min: 11
+from: p-karger
+goal: Balance millions of packets without a special machine.
+---
+In front of every service stands a load balancer. For years these were special machines, bought in pairs: one works and the other waits. If two are not enough, you are stuck, and you cannot program them. Google built its own out of ordinary servers, in use since 2008 {maglev}.
+
+::ask stateless
+You put 20 ordinary servers side by side as balancers. The router spreads packets over them. What becomes difficult?
+- Ordinary servers are too slow to handle a line of 10 Gbit/s in software :: One handles a full 10 Gbit/s, by going round the kernel.
++ Packets of *one* connection can reach *different* balancers, and must still go to the same server :: A change in the router's list is enough. The new balancer does not know the connection.
+- The 20 must first agree on a leader, and this one again becomes the bottleneck :: Better not.
+::
+
+::note idea
+Two belts. Each balancer **remembers** the connections it has seen. And for new ones it **calculates** the server in such a way that every balancer arrives at the same result, even if one server has just gone.
+::
+
+## The table
+The [ring](doc:ring) is not even enough for Google's taste: with a few hundred servers, some get noticeably more. So each server gets its own *order of preference* over 65,537 places, and all take turns in choosing.
+
+::task maglev
+
+::ask consistent-hashing
+Compared with the ring: what does Maglev gain, and what does it give away?
++ It gains nearly perfect evenness :: Shares differ by about 1 in the number of places.
++ It gives away a little stability :: When a server goes, a few places also change between those that remain. For Google evenness is worth more, since most connections are remembered anyway.
+- It needs a central list of connections :: Just that it avoids.
+::
+
+## The way back
+A small question comes in, a large answer goes out. So the balancer passes the packet on inside another one, and the server answers the user **directly**. The balancer never sees the answers, which are the larger part.
+
+::num unit="million packets/s" tol=0.06 concept=bandwidth
+A 10 Gbit/s line, packets of 100 bytes, plus 38 bytes which surround each one on the line. How many million packets a second?
+= 9.06
+138 bytes are 1,104 bits. 10 billion ÷ 1,104 is 9.06 million, so about 110 nanoseconds for each. Going through the kernel costs more than that, which is why it had to be bypassed. With full-size packets of 1,500 bytes there are only 813,000.
+::
+
+::note assumption
+All balancers have nearly the same list of healthy servers. While they differ, a few connections break.
+::
+::note limit
+It looks at addresses and ports only. Paths, cookies and retries are the job of a second layer behind it.
+::
+::note today
+Meta's Katran and Cloudflare's Unimog do the same with eBPF in the kernel. In Envoy you can choose “maglev” as a balancing method.
+::
+
+::card load-balancing
+How do several Maglev machines send the same connection to the same server without talking to each other?
+= Each calculates the same lookup table from the same list of servers, and also remembers the connections it has seen.
+::
+::card load-balancing
+What is direct server return?
+= The server answers the user directly, not through the balancer, which thus handles only the small incoming traffic.
+::
+
+=== paper p-aurora
+needs: wal, replicas, quorums
+title: Amazon Aurora: Design Considerations for High Throughput Cloud-Native Relational Databases
+short: Aurora
+source: aurora
+strand: 8
+level: 3
+min: 12
+from: p-aries, p-dynamo
+goal: Follow one sentence to its end: the log is the database.
+---
+You run MySQL in the cloud with a mirror in a second data centre. One change to one row. What travels over the network? The log. The changed page, 16 KB. The same page again, as a protection against half-written ones. The binary log for followers. And all of it again to the mirror, and from each to *its* storage copy. {aurora}
+
+::ask replication
+How much of that is really new information?
+- About half :: Far less.
++ Only the log record, perhaps a hundred bytes :: Everything else can be calculated from it. [ARIES](doc:p-aries) has proved that since 1992: after a crash it rebuilds all pages from the log.
+- All of it, since it is all needed :: Needed, yes. But not *sent*.
+::
+
+::note idea
+Send **only the log**. The storage nodes apply it to the pages themselves, in the background. A crash recovery that never stops, spread over hundreds of machines.
+::
+
+::arch
+# Before: pages, five times over
+a server MySQL 0,0
+d1 disk Storage 1,0
+d2 disk Its mirror 2,0
+b server Standby 0,2
+d3 disk Storage 1,2
+d4 disk Its mirror 2,2
+a -> d1 -> d2
+a -> b -> d3 -> d4
+# After: only log records, to six
+a server Database 0,1
+z1 disk AZ 1 ×2 2,0
+z2 disk AZ 2 ×2 2,1
+z3 disk AZ 3 ×2 2,2
+a -> z1
+a -> z2
+a -> z3
+::
+
+In a test of the paper: 35 times as many transactions in the same time, with 7.7 times fewer disk accesses for each at the main machine.
+
+## Why six copies?
+Three data centres (AZs), two copies in each. Write: 4 of 6. Read: 3 of 6.
+
+::ask quorum
+Why are 2 of 3, one per data centre, not enough?
+- One can never have too many copies of data that customers pay you to keep :: They cost money.
++ When a data centre fails, *some* disk elsewhere is broken as well, as always in a large fleet :: Then you have 1 of 3 and no majority. Aurora wants to survive “one AZ **and one more**” without losing data. With six, three remain, enough for reading and rebuilding.
+- Reading becomes quicker when six machines share the work of it :: Not the reason.
+::
+
+Data is cut into pieces of 10 GB. Rebuilding a lost piece takes about 10 seconds on a 10 Gbit/s line. The shorter the repair, the smaller the chance that a second failure falls into it. **Repair speed is safety.**
+
+And reading three copies each time? Not necessary. The database keeps track of who has confirmed what, so it asks one that is certainly up to date.
+
+::note assumption
+A *single* writer, which numbers everything. That makes the quorum simple: no two can contradict each other.
+::
+::note limit
+One writing machine remains the limit. If you need more writes, you still have to split your data.
+::
+::note today
+Alibaba's PolarDB, Google's AlloyDB, Neon for PostgreSQL and Microsoft's Socrates separate computing and storage in similar ways.
+::
+
+::num unit=seconds tol=0.25 concept=disaster-recovery
+A 10 GB piece over a 10 Gbit/s line: about how many seconds?
+= 8
+80 gigabits ÷ 10. The paper says 10. With pieces of 1 TB it would be about fifteen minutes: a hundred times more room for the next failure.
+::
+
+::card replication
+What does Aurora send from the database to storage, and what follows from that?
+= Only log records. Storage nodes build the pages themselves, so far less crosses the network and crash recovery is almost immediate.
+::
+::card quorum
+Why does Aurora use six copies with a write quorum of four and a read quorum of three?
+= To survive the loss of a whole AZ plus one more copy without losing data, and of an AZ without losing the ability to write.
+::
+
+=== paper p-gray
+needs: balancer, silence
+title: Gray Failure: The Achilles' Heel of Cloud-Scale Systems
+short: Gray failure
+source: grayfailure
+strand: 7
+level: 2
+min: 8
+from: p-simpletesting
+goal: Handle failures on which the observers disagree.
+---
+The monitoring says: all green. The customers say: nothing works. Both are telling the truth. Microsoft's engineers saw this so often in Azure that they gave it a name {grayfailure}.
+
+::ask health-check
+A server answers its health check in 2 ms and has not finished a single customer's request for ten minutes. How is that possible?
++ The check does not touch the disk, and the disk hangs :: Very common.
++ The check has a thread of its own, and all the others are stuck :: Common too.
+- It is not. One of the two measurements must be wrong :: You will meet it.
+::
+
+::note idea
+The mark of a gray failure is **differential observability**: someone affected sees it, and the one who should react does not. The remedy is not a better definition of “dead”. It is to bring those two views together.
+::
+
+::table
+ | the detector sees: healthy | the detector sees: broken
+**the user sees: works** | all is well | a false alarm
+**the user sees: broken** | **gray failure** | an ordinary failure, already being dealt with
+::
+
+## A story from the paper
+In a storage cluster, a server runs into trouble with space. It refuses writes but reports to the master: I am alive. The master sends it writes. It fails, restarts, and is fine again *to all appearances*. More writes. At some time it is taken out, and its load goes to others who are nearly full as well. The gray failure has become a black one, step by step.
+
+And another: adding *more* redundancy can hurt. With each additional switch on the way, the chance grows that one of them silently loses a few packets. If a request needs a hundred ways, one of them nearly always goes through it.
+
+::write
+Think of a service you know. Write a health check that would notice more, and say what danger there is in it.
+- It does what a customer does: read something small and write something small
+- It measures how long real requests take, and reports the share of errors
+- The reports come from those who *call*, not only from the server itself
+- Danger: if a shared dependency fails, everybody reports ill at once, and the balancer takes them all out
+::
+
+::note assumption
+A short paper of observations from one large cloud, without a system of its own or measurements.
+::
+::note limit
+Collecting users' views costs work, and they err too: perhaps it is *their* network that is broken. Deciding who is right has no general answer.
+::
+::note today
+Balancers that take out servers by the errors of *real* traffic (“outlier ejection”) put it into practice. So does an objective measured at the [edge](doc:objectives) and not in the server.
+::
+
+::card health-check
+What is a gray failure?
+= A failure that those affected see and the failure detector does not.
+::
+::card observability
+What is differential observability?
+= Different observers disagree about whether a component is healthy. The remedy is to combine the callers' view with the component's own.
+::
+
+=== paper p-metastable
+needs: retries
+title: Metastable Failures in Distributed Systems
+short: Metastable failures
+source: metastable
+strand: 7
+level: 3
+min: 11
+from: p-jacobson, p-memcache
+goal: Understand outages that go on after their cause has gone.
+---
+The cause was a failure of ten seconds. It was repaired in ten seconds. The outage lasted four hours. Then someone switched off nearly all the traffic, let it back in slowly, and everything was fine. *Nothing had been broken in those four hours.* {metastable}
+
+::note idea
+Two things must be kept apart. The **trigger** starts it. The **sustaining effect** keeps it going: a loop in which being overloaded makes more work. The trigger is chance. The loop is your design.
+::
+
+::ask metastable
+Find the loop. A database is slow for a moment. Which of these feed on themselves?
++ Clients give up and ask again, while the first request is still being worked on :: More work for each success.
++ The cache cannot be refilled, because all queries for refilling run into the time limit :: So it stays empty, and all queries go to the database.
++ Writing error messages slows down the server, and so there are more errors :: The paper has an example of this kind.
+- The number of users grows by 5% a year, and nobody has ordered new machines for it :: No loop. That is growth.
+::
+
+::sim retry
+
+## Three states
+**Stable**: load so low that even the loop's extra work fits. After a disturbance it comes back by itself. **Vulnerable**: everything runs, looks fine and is *efficient*. But a push is enough. **Metastable**: down, and holding itself there.
+
+::ask metastable
+Why do we work in the vulnerable state at all?
+- Out of carelessness :: Rarely.
++ Because it is cheap :: A cache with 90% hits lets you serve ten times what the database can carry. Without the cache you would need ten times the machines. The danger is the reverse side of a saving.
+- Because nobody notices :: Often true as well, and yet it is a consequence, not a reason.
+::
+
+::num unit=requests/s tol=0.06 concept=metastable
+A database manages 1,000 queries a second. With 90% cache hits, you serve 6,000 requests a second. The cache is lost, and when overloaded the database refills nothing. Down to how many requests a second must you reduce traffic for it to recover?
+= 1000
+At first every request is a miss. The capacity that matters is not the 10,000 with a warm cache, but the 1,000 without. The authors call the difference between the visible and the real capacity **hidden capacity**. It ought to be on a dashboard.
+::
+
+## What helps
+**Out of it**: reduce the load drastically, or break the loop, for example by switching off retries. **Not into it**: a budget for retries, no work for requests which have already been abandoned, [breakers](doc:breakers), and refusing early. Also: test what happens with a cold cache *before* it happens.
+
+::note assumption
+A load that does not go down by itself when things get slow. With a fixed number of patient users it cannot come to this.
+::
+::note limit
+A paper of ideas. One year later a follow-up (OSDI 2022) studied 22 such failures at 11 organisations. Retries kept more than half of them alive, and shedding load was the most common way out.
+::
+::note today
+“How do we get out of there?” is a question you should ask of every design. The first documented case was the [internet in 1986](doc:p-jacobson).
+::
+
+::card metastable
+Trigger and sustaining effect: what is the difference?
+= The trigger starts the failure and passes. The sustaining effect is a feedback loop that keeps it going without the trigger.
+::
+::card metastable
+Why are efficient systems often vulnerable to metastable failure?
+= Optimisations such as caches carry load that the system could not carry without them. If they fail, hidden overload appears.
+::

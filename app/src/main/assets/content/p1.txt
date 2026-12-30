@@ -1,0 +1,610 @@
+=== paper p-lamport
+needs: clocks
+title: Time, Clocks, and the Ordering of Events
+short: Lamport clocks
+source: lamport78
+strand: 10
+level: 2
+min: 12
+goal: See why “before” is about messages, not minutes.
+---
+In 1978 computers were beginning to talk to each other, and people still thought of a network as one big computer with one time. Leslie Lamport had read that two databases carried out the same commands in different orders, each going by its own clock. Lamport knew special relativity, and saw a relative of it: there is no universal “now”, only what one event could have told another.
+
+## What people did before
+They set the clocks and compared times. If the clocks differ by a little, the order is wrong a little. In an ordering, “a little wrong” may mean that an answer comes before its question.
+
+::note idea
+An event *a* **happened before** *b* if *a* could have influenced *b*: same process and earlier, or by a message, or through a chain of both. If neither could influence the other, they are **concurrent**, and no order between them is more right than another.
+::
+
+## The algorithm
+Each process has a counter. It adds one between any two events. Every message carries the sender's value. The receiver sets its counter higher than both its own and the message's.
+
+::seq P, Q, R
+# The paper's first figure, in small
+P -> P: event, 1
+P -> Q: message, 2 | Q was at 1. It goes to 3.
+Q -> Q: event, 4
+R -> R: event, 1 | Nobody has heard from R.
+Q -> R: message, 5 | R goes to 6.
+::
+
+::ask happens-before
+R's first event has number 1, and so has P's. Which came first?
+- R's :: Nothing connects them.
+- P's, since it led to more :: That gives no order either.
++ Neither. They are concurrent :: The relation is only a *partial* order. That is the heart of the paper, and it is a property of the world, not a weakness of the method.
+::
+
+When everybody needs the *same* order, break ties by process name. The order is then arbitrary for concurrent events, and it is the same for all, which is what matters. Lamport shows a lock without a central server: each request goes to everyone with its timestamp, and the smallest goes first.
+
+::ask state-machine
+In that lock, what happens if one process crashes?
+- The others go on :: They need to hear from every process before they may enter.
++ Everyone waits for ever :: The paper says so itself: failures are a separate subject. That subject became [consensus](doc:agreement).
+- Its timestamp is reused :: No.
+::
+
+In passing, the paper says that any system can be built this way: all processes carry out the same commands in the same order. This is the **replicated state machine**, on which Raft, ZooKeeper and Spanner rest.
+
+## Physical clocks
+The last part asks what happens when people talk outside the system, by telephone for instance. Then only real clocks help, and Lamport works out how closely they must agree. Thirty-four years later, Spanner builds exactly that in hardware [with atomic clocks](doc:p-spanner).
+
+::note assumption
+Processes are honest and do not fail, and every message arrives at some time. The set of processes is known.
+::
+::note limit
+A smaller number does not prove “earlier”. **Vector clocks**, found independently by Fidge and Mattern in 1988, fix that at the cost of one number per process.
+::
+::note today
+Every version number that grows with each message, every Raft term, every “hybrid logical clock” in a modern database is a descendant.
+::
+
+::task lamport
+
+::write
+Explain to a colleague why a chat should not be sorted by the senders' phone clocks, and what you would sort by.
+- Phone clocks are wrong and can be changed
+- An answer could appear above its question
+- One server per conversation can hand out a growing number, or messages carry what the sender had seen
+- Truly concurrent messages may appear in any order, but in the same one for all
+::
+
+::card happens-before
+What did Lamport put in the place of “earlier”?
+= “Could have influenced”: same process and earlier, or connected by a chain of messages.
+::
+::card state-machine
+Which general construction does Lamport's 1978 paper introduce in passing?
+= The replicated state machine: the same commands, in the same order, everywhere.
+::
+
+=== paper p-endtoend
+needs: tcp
+title: End-to-End Arguments in System Design
+short: End-to-end
+source: endtoend
+strand: 2
+level: 1
+min: 9
+goal: Decide where a guarantee belongs.
+---
+At MIT, programs were copied over a network which checked every packet at every hop. The programmers relied on it. But one gateway had a fault: it occasionally swapped two bytes while copying *inside its own memory*, between one check and the next. Over time, source files of the operating system itself were damaged, and people compared them with old printouts, by hand {endtoend}.
+
+::ask tcp
+Every hop was checked. Where was the hole?
+- The checksums were too weak :: They worked, on the wire.
++ Between the checks :: Each check covered one stretch of the way. What matters is from one application to the other, disks and memory included.
+- The network was too fast :: No.
+::
+
+## The careful file transfer
+The authors list what can go wrong when copying a file: reading from the disk, copying between buffers, the network, a crash at either end. You could secure each step several times over. Or you do this: read the copy back at the destination, calculate a checksum, and compare it with the original's. If it is wrong, start again.
+
+::note idea
+A function that can only be completed with the knowledge of the ends cannot be delivered by the middle. The middle may help with *speed*, never with *correctness*.
+::
+
+::ask tcp
+So is it pointless for Wi-Fi to repeat lost packets by itself?
+- Yes. The ends check anyway, so it is work done twice :: Try it with a loss rate of 10%.
++ No. It makes things faster, but does not replace the check at the end :: With many losses, repeating only the last hop is far cheaper than repeating the whole way. That is the paper's qualification, and the part most often forgotten.
+- Yes, since TCP already repeats what has been lost on the way :: TCP would take every radio disturbance for congestion.
+::
+
+## The same thought elsewhere
+**Delivery receipts.** That the network delivered a message does not help. You want to know that it was *acted on*, and only the application can say so. **Encryption.** If only the line is encrypted, everything lies open in the middle. **Duplicates.** The network can filter its own, not those that arise when a person taps twice.
+
+::write
+Your message broker promises “exactly-once delivery”. Apply the end-to-end argument.
+- It can suppress duplicates between producer and broker, and between broker and consumer library
+- It does not know whether your handler had already charged the card before it crashed
+- Only the handler can make sure, with an idempotency key stored together with the effect
+- So the broker's promise saves work, and does not replace yours
+::
+
+::note assumption
+The ends are willing and able to do the job. In 1984 that was a computer with a person in front of it.
+::
+::note debate
+How far does it go? Firewalls, address translation and proxies break the pure picture daily, and they are useful. The argument is a tool for thinking, not a law. The authors say so too: finding out where the “ends” are takes care.
+::
+::note today
+QUIC moves reliability and encryption into the application's own library, over a plain UDP. End-to-end encrypted messengers do it with secrecy. And every idempotency key is an end-to-end argument.
+::
+
+::card tcp
+What does the end-to-end argument say?
+= A guarantee that only the ends can complete has to be made there. Layers below can improve performance, but cannot replace it.
+::
+::card delivery-semantics
+Why can a broker alone not give exactly-once processing?
+= It cannot know whether the handler's effect had already happened. Only the end can record effect and message together.
+::
+
+=== paper p-jacobson
+needs: congestion
+title: Congestion Avoidance and Control
+short: TCP congestion control
+source: jacobson88
+strand: 2
+level: 2
+min: 11
+from: p-endtoend
+goal: Watch the internet collapse, and see what stopped it.
+---
+In October 1986 the connection between the Lawrence Berkeley Laboratory and the university, some 400 yards apart, dropped from 32,000 bits a second to **40** {jacobson88}. A thousandth. No cable was broken. The machines were *working*, harder than ever.
+
+::ask metastable
+Work it out from what you know. What were the machines doing?
++ Sending again what had not been confirmed in time :: The queue in the router made packets late. Late looked like lost, and was sent again, which made the queue longer.
+- Nothing. They were waiting for a free line :: Then there would have been room.
+- Checking for errors, which was slow in those days :: No.
+::
+
+Every node behaved sensibly by itself. The whole was stuck in a state which kept itself alive. You will meet it again as [metastable failure](doc:p-metastable).
+
+::note idea
+**Conservation of packets.** On a connection in balance, a new packet goes in only when an old one has come out. If all did that, collapse would be impossible.
+::
+
+## Three ways to break it, three repairs
+**Never reaching balance.** At the start nobody knows the way's capacity. *Slow start*: begin with one packet and add one for each confirmation. This doubles each round trip. It is called slow because the custom before was to throw in a whole window at once.
+
+**A new packet before an old one has left.** The old estimate of when a packet counts as lost used the average round trip. Jacobson adds a measure of *how much it varies*: wait for the average plus four times the deviation. When a queue makes times vary, the sender becomes patient by itself.
+
+**The way has no room any more.** On a loss, halve. Otherwise add one packet for each round trip.
+
+::sim cwnd
+
+::ask congestion-control
+Why *multiply* when going down and *add* when going up?
+- To be fair and polite to other people's connections, whoever they are :: There is a harder reason.
++ Queues grow exponentially when things go wrong, so the answer has to be exponential as well :: And growing slowly probes without wrecking it. With both rules, connections sharing a line approach equal shares. Add-add does not do that.
+- It is easier to calculate, and computers were slow at the time :: It is, and that is a bonus.
+::
+
+## The figure everyone remembers
+Without the changes: packet numbers over time, broken by steep repeats, a line that keeps falling back. With them: one straight line. The first sends many packets several times. The second sends almost none twice, and gets several times as much through.
+
+::note assumption
+Loss means congestion. In 1988 less than 1% of losses had another cause. On radio links that is not true, and a protocol that brakes at every disturbance wastes a good line.
+::
+::note limit
+It notices only when a queue is *full*. With large buffers in cheap routers, that means half a second of delay for everybody.
+::
+::note today
+CUBIC, the usual algorithm on servers now, keeps the skeleton and changes the growth. [BBR](doc:p-bbr) questions the first assumption. And your own services need it as well: adaptive concurrency limits are the same rule, applied to requests.
+::
+
+::num unit="round trips" tol=0.13 concept=congestion-control
+Slow start begins with 1 packet and doubles each round trip. After how many round trips are 250 packets on the way at once?
+= 8
+2⁸ = 256. Modern systems start with 10 packets, which saves more than three rounds, and a web page feels it.
+::
+
+::card congestion-control
+What is the principle of packet conservation?
+= On a connection in balance, a new packet enters only when an old one has left.
+::
+::card congestion-control
+Why does the timeout include the variation of the round trip, not only its average?
+= When queues build up, times vary more. A timeout close to the average would resend packets that are merely late, and make it worse.
+::
+
+=== paper p-flp
+needs: agreement
+title: Impossibility of Distributed Consensus with One Faulty Process
+short: FLP impossibility
+source: flp
+strand: 10
+level: 4
+min: 11
+from: p-lamport
+goal: Follow a proof that something cannot be done, and know what it does not say.
+---
+In the early eighties many looked for an algorithm by which machines agree, although one of them might crash. Each proposal had a gap. Fischer, Lynch and Paterson showed that the gap cannot be closed {flp}.
+
+## The rules of the game
+Each process starts with 0 or 1. In the end all that are alive must choose the same value, and it must be possible for either to win. Messages arrive at some time, though nobody knows when. **One** process may stop.
+
+::ask consensus
+You have heard nothing from a process for a minute. What do you know?
+- It has crashed :: Or the message takes 61 seconds.
++ Nothing :: In this model there is no difference between “dead” and “slow”. From this all the rest follows.
+- It has decided already :: You cannot tell.
+::
+
+## The proof, as a story
+Call a state **undecided** if both 0 and 1 are still possible, depending on the order in which messages arrive. (The paper says *bivalent*.)
+
+**First:** there is an undecided start. Line up all the starting states, each differing from its neighbour in one process's value. At one end all have 0 and the result is 0. At the other end it is 1. Somewhere two neighbours have different results. If the one process in which they differ crashes at once, nobody can tell the two apart. So at least one of them was undecided.
+
+**Second:** from every undecided state you can go on to another undecided one. Suppose there were one step that settles the matter. Then the result would depend on *which of two messages arrives first*. If they go to different processes, their order makes no difference, a contradiction. If they go to the same process, let that one fall silent: the others have to decide without it, and cannot know which came first. A contradiction again.
+
+So an unlucky order of messages can keep the group undecided for ever.
+
+::write
+Close your eyes and tell the second step in your own words. Where is it used that one process may crash?
+- The deciding step belongs to one process
+- If it falls silent, the others must be able to finish without it
+- Then the result cannot have depended on what only it had seen
+- So no single step can be the one that settles everything
+::
+
+::ask consensus
+What does the theorem *not* say?
++ That consensus is impossible in practice :: It says that no algorithm can *guarantee* an end in every case. The unlucky order has to be kept up for ever.
++ That agreement could turn out wrong :: Safety is not in question. Only finishing is.
+- That it matters only for large clusters :: It holds for two and for a thousand.
+::
+
+::note assumption
+No clocks at all, no limit on delays, and algorithms without chance. Remove any one of them, and there is a way out.
+::
+::note today
+Real systems take these ways out. **Timeouts**: Dwork, Lynch and Stockmeyer showed in 1988 that it is enough if the network behaves *at some time*. **Chance**: Raft's random waiting. Both give up “guaranteed to finish” and never “never wrong”.
+::
+::note limit
+As practical advice, the paper gives one sentence: if a product promises consensus that always finishes, whatever the network does, ask what it leaves out.
+::
+
+::card consensus
+On what inability does the FLP proof rest?
+= One cannot distinguish a crashed process from a slow one.
+::
+::card consensus
+By what means do Raft and Paxos get round FLP?
+= Timeouts and randomness. They are always safe, and finish once the network behaves for a while.
+::
+
+=== paper p-aries
+needs: wal
+title: ARIES: A Transaction Recovery Method
+short: ARIES
+source: aries
+strand: 4
+level: 3
+min: 12
+goal: Bring a crashed database back, step by step.
+---
+A database keeps pages in memory and writes them out when it suits it. Then the power goes. On the disk there are now some pages from transactions which never finished, and others are missing from transactions whose customers were told “done”. Put it right.
+
+## Two freedoms you want
+**Steal**: a page may go to disk *before* its transaction has finished, or else a large transaction would need all the memory. **No force**: at commit, the pages need *not* go to disk, or else each commit would wait for many scattered writes.
+
+::ask wal
+What does each of the freedoms cost you after a crash?
++ Steal needs undoing :: Changes by losers are on the disk.
++ No force needs redoing :: Changes by winners are not.
+- Nothing, if the log is on another disk :: It still has to be used.
+::
+
+Earlier systems gave up one freedom, or could lock only whole pages. ARIES, from IBM, gives you both, with locks on single rows {aries}.
+
+## The log and its numbers
+Each log record has a growing number, the **LSN**. And each page remembers the LSN of the last change made to it. With one comparison the database knows whether a change is already in the page.
+
+::seq Crash, Analysis, Redo, Undo
+# Three passes over the log
+Crash -> Analysis: start at the last checkpoint
+Analysis -> Analysis: who had not finished? which pages may be old?
+Analysis -> Redo: from the oldest possibly missing change
+Redo -> Redo: apply everything whose LSN is newer than the page's | The losers' changes too!
+Redo -> Undo: now it is exactly as at the moment of the crash
+Undo -> Undo: take back the losers, backwards, and log every step
+::
+
+::ask wal
+Why redo even those changes which you will undo right after?
+- By mistake. Later systems leave this out and save the time :: It is the heart of the method.
++ Because then there is one simple state :: The one at the crash. The paper calls this **repeating history**. Undoing from there is the same as an ordinary rollback in a healthy database. Without it, undoing single rows would meet pages in states that never existed.
+- To test whether the log can still be read :: No.
+::
+
+And if the power goes *again* during recovery? Each undo step is itself logged, in a **compensation record** which points to what remains to be undone. After the second crash you carry on from there, and never undo an undo.
+
+::task wal-recovery
+
+::note idea
+Three rules carry it: write the log before the page. Repeat history when redoing. Log your undoing.
+::
+::note assumption
+The log itself survives and `fsync` tells the truth. In 2018 PostgreSQL's developers found out that after a failed `fsync`, Linux could mark pages as clean all the same. Fixing this took years.
+::
+::note today
+SQL Server, Db2 and InnoDB follow ARIES closely. PostgreSQL has redo but no undo pass: old row versions stay in the table until VACUUM. [Aurora](doc:p-aurora) takes the thought to its end and sends *only* the log.
+::
+
+::num unit=records tol=0.001 concept=wal
+A page shows LSN 40. The log has changes to it with LSN 20, 35, 40, 47, 52, 60, and the transaction that wrote 60 never finished. How many are applied in the redo pass?
+= 3
+47, 52 and 60, the loser's as well. Undo takes 60 back afterwards, and writes a compensation record in doing so.
+::
+
+::card wal
+What do “steal” and “no force” mean, and what does each require?
+= Steal: unfinished changes may reach the disk, so you need undo. No force: finished ones need not, so you need redo.
+::
+::card wal
+Name ARIES's three passes.
+= Analysis, redo of everything, undo of the unfinished.
+::
+
+=== paper p-lsm
+needs: lsm
+title: The Log-Structured Merge-Tree
+short: LSM-tree
+source: lsm
+strand: 4
+level: 3
+min: 11
+goal: Turn many small writes into few large ones.
+---
+A bank writes every movement into a history table and needs an index by account number. Accounts come in at random, so each new entry touches a different leaf of the B-tree: read the page, change it, write it back. The paper calculates that keeping this one index can **double** the disk cost of the whole transaction {lsm}.
+
+::ask lsm
+What is so wasteful about it?
+- The index is too large, so that it no longer fits into memory :: Its size is not the point.
++ A whole page moves for a few bytes, and the disk's arm moves too :: An arm that moves all day carries a hundred or two entries a second. The same disk writes many *megabytes* a second if it is allowed to go straight on.
+- Account numbers are long, and are stored twice each time :: No.
+::
+
+::note idea
+Collect in memory, then **merge in bulk**. A small tree C₀ lives in memory. When it is full, part of it is merged into a large tree C₁ on the disk, in long, straight strips.
+::
+
+## The rolling merge
+Think of a cursor going round and round through both trees. It reads a strip of C₁'s leaves, mixes in the matching entries from C₀, and writes a *new* strip elsewhere. The old one stays until the new one is safe. One pass through a disk page brings in not one new entry but many.
+
+::sim lsm
+
+With several components, C₀, C₁, C₂ …, each larger than the one before by the same factor, the work is smallest. The paper proves that equal ratios are best. RocksDB's “factor of ten between levels” is this very theorem in practice.
+
+::num unit=times tol=0.05 concept=amplification
+A store has levels of 1, 10, 100 and 1,000 GB below memory. Moving an entry from one level to the next rewrites about 10 entries that were there already. About how often is an entry written, over its whole life, through these four levels, counting one write into the first?
+= 31
+1 for the first, then 3 steps × 10. This is write amplification: the price you pay in the background for quick writes in front.
+::
+
+## What it costs
+A search has to look in C₀, C₁, C₂ … A deletion cannot simply erase; it writes a marker that travels down. Range reads must merge all the components.
+
+::note assumption
+Far more is inserted than is looked up, and an old disk with an arm. The first holds for logs, metrics and messages. The second is gone, but SSDs also like large writes, because they can only erase in large blocks.
+::
+::note limit
+The paper has no Bloom filters and merges continuously in a tree. Today's engines write whole sorted files, never change them, and choose which to merge.
+::
+::note today
+[Bigtable](doc:p-bigtable) made the scheme famous: memtable and SSTables. LevelDB, RocksDB, Cassandra and ScyllaDB follow. When you pick a compaction strategy, you are choosing between the three costs of writing, reading and space.
+::
+
+::task lsm-store
+
+::card lsm
+What is an LSM-tree's basic exchange?
+= Random writes become large sequential merges. In return, reads look in several places and data is rewritten in the background.
+::
+::card amplification
+What did O'Neil et al. show about component sizes?
+= The total work is least when each level is larger than the previous one by the same factor.
+::
+
+=== paper p-karger
+needs: ring
+title: Consistent Hashing and Random Trees
+short: Consistent hashing
+source: karger97
+strand: 11
+level: 2
+min: 9
+goal: Agree on who has what, though not everyone sees the same servers.
+---
+1997. Whenever a page becomes popular, its server goes down. MIT researchers want many caches on the internet to share the work. The question is simple: which cache has which page? No central list, please, since that would be the next server to go down {karger97}.
+
+::ask consistent-hashing
+All clients calculate `hash(page) mod number of caches`. Why did that not work on the internet of all places?
++ When a cache is added, nearly every page moves :: All are cold at once.
++ Not all clients know the same caches :: One sees 99, another 100. They calculate differently for nearly *every* page, and so each page is on all caches in the end. This second problem was the authors' real concern.
+- Hash functions were too slow for the computers of the time :: No.
+::
+
+::note idea
+Throw caches and pages onto the same circle. A page belongs to the nearest cache point. Whoever sees one cache more or less disagrees only about its small arc.
+::
+
+::sim ring
+
+The paper asks four things of such a function: **balance** (even shares), **monotonicity** (a new cache only takes, nothing moves between old ones), **spread** (a page is on few caches, although views differ) and **load** (no cache gets many pages, although views differ). With enough points for each cache, about a logarithm of their number, it proves all four.
+
+::ask consistent-hashing
+In a data centre, everyone knows the same list of servers. Which of the four matters most there?
++ Monotonicity and balance :: Views agree nearly always. What counts is that little moves and nobody is overloaded.
+- Spread :: That was about different views.
+- None, then modulo would do :: Servers still come and go.
+::
+
+## Random trees
+The other half of the title has almost been forgotten. If *one* page is extremely popular, a single cache is not enough. So the page gets a tree of caches of its own, arranged differently for each page. No cache is at the root for many. It is an early design for what CDNs do with layers.
+
+::note assumption
+Requests are spread over many pages, so that evenly spread *keys* mean evenly spread *work*. One giant key breaks it.
+::
+::note limit
+Even many virtual points leave differences of some 10%. “Consistent hashing with bounded loads” (Google, 2016) adds an upper limit for each server and passes the rest on.
+::
+::note today
+The authors founded Akamai with it. [Dynamo](doc:p-dynamo) and Cassandra divide data with it, [Maglev](doc:p-maglev) divides connections.
+::
+
+::task hash-ring
+
+::card consistent-hashing
+What was the original problem of the consistent hashing paper?
+= Web caches without a central list, where clients see different sets of caches. Agreeing on nearly all pages all the same.
+::
+::card hot-partition
+Which kind of overload does consistent hashing not solve?
+= One single, extremely popular key.
+::
+
+=== paper p-paxos
+needs: agreement
+title: Paxos Made Simple
+short: Paxos
+source: paxos
+strand: 10
+level: 4
+min: 14
+from: p-lamport, p-flp
+goal: Derive Paxos from what can go wrong.
+---
+Lamport first described the algorithm as the parliament of a Greek island, with invented inscriptions. Reviewers found it amusing, and hardly anyone understood that it was a serious result. It took until 1998 to be published. In 2001 Lamport tried again, with this abstract: “The Paxos algorithm, when presented in plain English, is very simple.” {paxos}
+
+Do not take it as given. Let us derive it.
+
+## Step by step
+**One decides.** If a single *acceptor* takes the first value it hears, everything is clear until it crashes. So take several, and a value is **chosen** when a majority has accepted it.
+
+::ask quorum
+Three acceptors. Each accepts the first value it hears. Three proposers come at once. What can happen?
++ Red, green and blue, one each :: No majority, and nobody may change their mind. Stuck. So acceptors must be able to accept *more than one* proposal.
+- One always wins, since one was first :: Not with three different ones.
+- All three accept all three values :: The rule forbids it.
+::
+
+**More than one, then.** Number the proposals. But now red could be chosen first and blue later. That must never be. So:
+
+::note idea
+If a value has been chosen, every proposal with a higher number must carry **the same value**. All of Paxos is the attempt to guarantee this one sentence.
+::
+
+**How can a proposer know whether something has been chosen?** It asks a majority. Any two majorities overlap. If something was chosen, somebody in its majority knows of it. And to keep it from being chosen *behind its back* after the question, it has them promise to accept nothing older.
+
+::seq Proposer, A1, A2, A3
+# Two phases
+Proposer -> A1: prepare 7
+Proposer -> A2: prepare 7
+Proposer -x A3: prepare 7
+A1 -> Proposer: promised; I had accepted (4, red)
+A2 -> Proposer: promised; nothing so far
+Proposer -> A1: accept (7, red) | Its own value was blue. It has to take red.
+Proposer -> A2: accept (7, red)
+A1 -> Proposer: accepted
+A2 -> Proposer: accepted
+::
+
+::ask consensus
+Red had perhaps been accepted only by A1 and never chosen. Why must the proposer take it all the same?
+- Out of politeness to the older proposal :: There is a harder reason.
++ It cannot know :: A3 is silent, and A3 might have accepted red as well. Then red *has* been chosen, by A1 and A3. When in doubt, carry it on. It costs nothing, since any proposed value will do.
+- Because 4 is smaller than 7 :: It is, but that is not why.
+::
+
+::task paxos
+
+## It may not finish
+Two proposers can outbid each other for ever: prepare 7, prepare 8, 9 … before either gets to accept. [FLP](doc:p-flp) sends its regards. The remedy is one *distinguished proposer*, a leader. If two think they are the leader, it is slow and still right.
+
+For a log, run one instance for every position. With a stable leader the first phase is done once for all positions to come, and each entry costs one round trip.
+
+::note assumption
+Machines crash but do not lie. What they promised survives a restart, so it has to be on disk.
+::
+::note limit
+The paper leaves out how to change the members, how to shorten the log and how a leader is found. In 2007 Google engineers described how far it is from the algorithm to a running system, in “Paxos Made Live”.
+::
+::note today
+Chubby, Spanner, Borg and DynamoDB use Paxos variants. For new systems, many choose [Raft](doc:p-raft), which decides these details for you.
+::
+
+::card consensus
+In Paxos, what must a proposer do if an acceptor reports an already accepted value?
+= Propose the value with the highest number among those reported, instead of its own.
+::
+::card consensus
+What are the two promises in Paxos's first phase?
+= The acceptor promises to accept nothing with a lower number, and reports the highest it has accepted.
+::
+
+=== paper p-cap
+needs: cap
+title: Brewer's Conjecture and Its Proof
+short: CAP
+source: cap
+strand: 10
+level: 2
+min: 8
+from: p-flp
+goal: Read what was proved, word for word.
+---
+In 2000 Eric Brewer gave a talk with a bold claim: of consistency, availability and tolerance to partitions, a web service can have only two. Two years later Seth Gilbert and Nancy Lynch made it into a theorem {cap}. The proof takes half a page.
+
+## The definitions are the theorem
+**Consistent** means here: every operation appears to take place at one instant, as on a single machine. **Available**: *every* request that reaches a working node gets an answer. **Partition**: the network may lose any number of messages.
+
+::ask cap
+“We have 99.99% availability, so we are available in the sense of CAP.” Right?
+- Yes, that is what the A stands for :: The same word for something else.
++ No. CAP's availability knows no percentage :: Every working node must answer, however long the split lasts. A system whose minority side refuses is “not available” in CAP and may well reach 99.99%.
+- Only if you have three data centres or more :: The number does not matter.
+::
+
+## The proof
+::seq Client 1, Left, Right, Client 2
+# Half a page
+Client 1 -> Left: write new
+Left -> Client 1: done | It must answer: availability.
+Left -x Right: new | The network loses it.
+Client 2 -> Right: read
+Right -> Client 2: old | It must answer too, and it knows nothing.
+::
+
+The read began after the write had ended, and returned the old value. On a single machine that would be impossible. End of proof.
+
+::write
+The proof is so short that you should look for its hidden weight. What does it assume that your system need not accept?
+- Both sides must answer. You can let the smaller side refuse
+- “Consistent” is the strictest promise. Causal consistency, or seeing your own writes, is possible during a split
+- The split lasts for ever. In reality, for seconds or minutes
+- All data is treated alike. You can decide for each operation
+::
+
+The paper's second half is worth more than its fame. With clocks that run at about the same speed, you can do better: answer truthfully *except* during a split, and limit how old an answer may be.
+
+::note debate
+Brewer himself wrote in 2012 that “two of three” had misled people. The network fails rarely, and when it does, there is much room between all and nothing. Martin Kleppmann argued in 2015 for no longer calling databases CP or AP at all.
+::
+::note today
+[Spanner](doc:p-spanner) is CP, and Google says that in practice it is available all the same, because its own network splits so rarely. [Dynamo](doc:p-dynamo) chose the other side, for a shopping cart. PACELC is the better daily tool {pacelc}.
+::
+
+::card cap
+What does “available” mean in the CAP theorem?
+= Every request received by a non-failing node must result in a response, during a partition of any length.
+::
+::card cap
+Which kinds of consistency remain possible with full availability during a split?
+= Weaker ones, such as causal consistency or reading your own writes if you stay with one replica.
+::

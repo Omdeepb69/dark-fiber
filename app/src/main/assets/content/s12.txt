@@ -1,0 +1,496 @@
+=== lesson objectives
+title: How good is good enough?
+strand: 12
+min: 9
+teaches: sli-slo, error-budget
+needs: nines, percentiles
+goal: Replace “it should be reliable” with a number you can spend.
+---
+“Our system must always work.” Everyone nods. Then someone wants to release on a Friday, and the argument starts again from zero, because “always” does not tell you anything.
+
+Measure what users feel. An **indicator** is a share of good events: *requests answered correctly within 300 ms ÷ all requests*. An **objective** is where you draw the line: *99.9% over 30 days* {sreslo}.
+
+::ask sli-slo
+Which indicator is closest to what users feel?
+- The average CPU use of all servers, with a limit at 80%, over the last five minutes :: You can be at 90% with everybody happy, or at 5% and broken.
+- The share of time in which the servers were up and answered the health check :: Up and answering errors is still up.
++ The share of checkouts that succeed within two seconds, measured at the gateway :: It counts what they came for, at a place that also sees failures of the service itself.
+::
+
+Not 100%. The user's own Wi-Fi fails more often than that. Each further nine costs far more than the one before, and nobody will notice it.
+
+::num unit=minutes tol=0.03 concept=error-budget
+The objective is 99.9% over 30 days. How many minutes of complete failure does that allow?
+= 43
+30 × 24 × 60 = 43,200 minutes, of which 0.1% is 43. That is your **error budget**.
+::
+
+Now the argument about Friday has an answer. Budget left? Release. All gone? Then this month's work is reliability. It is a remarkable invention, because both sides look at the same number.
+
+::sim slo
+
+## When to wake someone
+
+An alert for each error wakes people for nothing. An alert once the budget is gone comes too late. Look at the *speed* {burnrate}: a burn rate of 1 uses it up exactly at the end of the month. **14.4** uses 2% in an hour. That is worth waking up for. Three days at a rate of 1 is worth a ticket.
+
+::ask error-budget
+Why do good alerts look at a long *and* a short window together?
+- For redundancy: if one of the two fails to measure, the other still raises the alarm :: Not quite.
++ The long one makes sure that it matters, the short one that it is still happening :: Otherwise the pager keeps ringing for an hour after you have repaired it.
+- One is meant for the day and the other for the night :: No.
+::
+
+::task burn-rate
+
+::card sli-slo
+What is the difference between an indicator and an objective?
+= The indicator measures the share of good events. The objective is the target for it over a period.
+::
+::card error-budget
+99.9% over 30 days: how much failure is allowed?
+= About 43 minutes of full outage, or the same amount spread out.
+::
+::card error-budget
+What does a burn rate of 14.4 mean?
+= Errors arrive 14.4 times as fast as the objective allows. One hour uses 2% of a 30-day budget.
+::
+
+=== lesson traces
+title: Follow one request
+strand: 12
+min: 9
+teaches: observability, tracing, cardinality
+goal: Know which instrument answers which question.
+---
+Three in the morning. Checkout is slow. You have 40 services and a quarter of a million log lines a minute. Where do you look?
+
+**Metrics** are numbers over time. Cheap, kept for months, and good for *is something wrong, and since when?* **Traces** follow one request through every service: *where did the time go?* **Logs** are the detail: *what exactly happened there?* You go in that order, from the outside in.
+
+::ask observability
+A graph shows that p99 rose at 02:51. Which question do you ask next, and of what?
++ What do the slow requests have in common? :: Ask the traces. Same service, same customer, same version? One trace often tells you more than twenty graphs.
+- What do all the logs of 02:51 say? :: A quarter of a million lines. You need to know which service first.
++ What changed at 02:51? :: Ask the list of deployments. The most productive question in the trade.
+::
+
+## How a trace is made
+
+::seq Gateway, Checkout, Payment
+# One id, handed on
+Gateway -> Gateway: new trace 7a3f, span 1 begins
+Gateway -> Checkout: request + trace 7a3f, parent 1 | In a header, `traceparent`.
+Checkout -> Checkout: span 2 begins
+Checkout -> Payment: request + trace 7a3f, parent 2
+Payment -> Payment: span 3: 480 ms
+Payment -> Checkout: ok
+Checkout -> Gateway: ok
+::
+
+Each service sends its spans, separately and later, to a collector which puts them together. The method became known through Google's **Dapper** {dapper}. Today OpenTelemetry is the common standard, and Covise uses it as well.
+
+Tracing everything is expensive. So you **sample**. Deciding at the start is cheap and misses the rare failure. Deciding at the end, once you know whether it was slow, keeps the interesting ones, and someone has to hold all of them until then.
+
+## The label that costs a fortune
+
+::num unit=series tol=0.02 concept=cardinality
+A metric for latency has the labels route (50), status (5), region (4) and server (100). Someone adds user_id, with 20,000 users. How many *million* time series are possible?
+= 2000
+50 × 5 × 4 × 100 = 100,000, which is fine. Times 20,000 is 2 billion. Each one takes memory. This is **cardinality**, and it is the most common way to kill a monitoring system. Who it was belongs in traces and logs.
+::
+
+::note principle
+Log for the person who will read it at three in the morning and did not write the code: what was attempted, on what, what happened, with the trace id. No secrets, no personal data.
+::
+
+::card observability
+Metrics, traces, logs: which question does each answer?
+= Metrics: is something wrong, and since when? Traces: where? Logs: what exactly?
+::
+::card tracing
+How do the spans of different services come together?
+= The trace id and the parent span's id travel with each request, usually in a header.
+::
+::card cardinality
+Why should a user id not be a metric label?
+= Each combination of labels is a separate series. A label with many values multiplies them into millions.
+::
+
+=== lesson rollouts
+title: Change without holding your breath
+strand: 12
+min: 9
+teaches: rollout, migrations
+goal: Release in such a way that mistakes stay small.
+---
+Google's experience, as written down in its SRE book: about 70% of outages come from changes to a running system {sre}. So the art is not in changing nothing. It is in changing so that a mistake hits few and is undone quickly.
+
+::table
+way | how | going back
+all at once | replace everything | another full release
+rolling | a few servers at a time | roll again, slowly
+blue/green | a complete second set, then switch | switch back, seconds
+canary | 1% of traffic, compare, then more | send that 1% back
+feature flag | the code is out, a switch turns it on | turn it off
+::
+
+::ask rollout
+Your canary gets 1% of traffic, and its error rate is 0.4%. What do you compare that with?
+- The limit in the objective, which is 0.1%, as that is what was promised :: Perhaps everything is worse today.
++ The *old* version, at the same moment, under the same traffic :: Then only the version differs. Comparing with yesterday compares two days.
+- Zero, since a good release has no errors :: There is always something.
+::
+
+Configuration is a change as well. Cloudflare's 27 minutes in July 2019 came from one regular expression, which went to all machines in the world at once, because rules were meant to be quick {cf2019}. What is quick to release should be quick to *limit*.
+
+## Changing a table while people use it
+
+You want to rename `name` to `full_name`. During a rolling release, old and new code run at the same time against the same table.
+
+::ask migrations
+Rename the column and release the new code together. What happens in between?
+- Nothing, if you are fast: renaming a column takes the database only a few milliseconds :: During the release there are always both.
++ Every old server still running fails, or every new one before the change :: There is no order that works in one step.
+- The database keeps both names for a while, so old servers still work :: It does not.
+::
+
+**Expand, then contract.** Six small steps, each harmless on its own:
+
+1. Add `full_name`, empty.
+2. Release code that writes both and reads the old one.
+3. Copy the old rows, in small portions.
+4. Release code that reads the new one.
+5. Release code that no longer writes the old one.
+6. Some days later, remove `name`.
+
+At each step you can go back. This works for a field in an API, a topic, or moving a whole database: write to both, compare, switch the reads, remove.
+
+::note warning
+In PostgreSQL even a quick `ALTER TABLE` needs a brief exclusive lock. If a long query is running, it waits for that, and everyone else waits behind it. Set a `lock_timeout` and try again, rather than stopping the shop.
+::
+
+::card rollout
+What do you compare a canary with?
+= The old version at the same time under the same kind of traffic.
+::
+::card migrations
+Why can you not rename a column in one step?
+= During a release old and new code run at once. One of them will not find its column.
+::
+::card migrations
+Name the steps of expand and contract.
+= Add the new, write both, copy old data, read the new, stop writing the old, remove it.
+::
+
+=== lesson orchestration
+title: Keep five of these running
+strand: 12
+min: 9
+teaches: containers, autoscaling
+goal: Understand what Kubernetes does for you, and what it does not.
+---
+A **container** is not a small virtual machine. It is an ordinary process to which the kernel shows a private world: its own files, its own network, its own list of processes, and a limit on CPU and memory. That is why it starts in a fraction of a second, and why everyone in it shares one kernel.
+
+An orchestrator such as Kubernetes adds one powerful idea. You do not say “start this”. You say **“there shall be five of these”**, and a loop compares the wish with reality, for ever, and corrects.
+
+::ask containers
+A server with two of your five containers catches fire at night. What happens?
+- An alert wakes you and you start two new ones :: That was before.
++ The loop sees three, wants five, and starts two elsewhere :: You read about it in the morning. This is the loop's whole charm.
+- The other three get the load for good :: Only until the new ones are ready.
+::
+
+Google ran it like this for years before with **Borg** {borg}. The paper is full of details which came back in Kubernetes, among them the observation that mixing urgent and patient work on the same machines saves a large part of the hardware.
+
+::ask containers
+A container has a memory limit of 512 MB. The program needs 600 for a moment. What happens?
+- It gets slower :: That is what happens with *CPU*: it is throttled.
++ It is killed :: Memory cannot be stretched. It restarts, gets the same request, and is killed again. Know the peak before you set the limit.
+- The limit is raised :: Only if you do it.
+::
+
+## More when it is busy
+
+**Autoscaling** compares a number, often CPU, with a target.
+
+::math
+wanted = ⌈ running × measured ÷ target ⌉
+::
+
+::num unit=replicas tol=0.01 concept=autoscaling
+8 replicas run at 90% CPU. The target is 60%. How many should there be?
+= 12
+8 × 90 ÷ 60 = 12.
+::
+
+::ask autoscaling
+At noon a television programme mentions you. Traffic goes up tenfold within 20 seconds. Does autoscaling save you?
+- Yes. Growing with the traffic, without anybody doing anything, is what it was made for :: Look at the clock.
++ No. Measuring, deciding, starting and warming up take a minute or more :: By then the queues are full. For spikes you need reserve capacity, a CDN, load shedding, or a heads-up from the TV people. Autoscaling is for the daily curve.
+- Yes, if you allow it to start from one server and grow without a limit :: That makes it worse.
+::
+
+And scale on what is really scarce. A worker that waits for a slow partner has 5% CPU and an endless queue. Scale that on the queue's age. And remember who is behind: twice the services, twice the connections to the same database.
+
+::note covise
+Covise runs with Docker Compose on one machine, with a fixed number of replicas. To go on to Kubernetes, the generated Dockerfiles and the health endpoints are what you will need. The step itself is yours.
+::
+
+::card containers
+What is the core idea of an orchestrator?
+= You declare the state you want. A loop compares it with reality and corrects the difference.
+::
+::card autoscaling
+What can autoscaling not handle?
+= Sudden spikes. It takes a minute or more to react.
+::
+::card containers
+What happens when a container goes over its CPU limit, and over its memory limit?
+= CPU: it is slowed down. Memory: it is killed.
+::
+
+=== lesson regions
+title: When a whole city is gone
+strand: 12
+min: 9
+teaches: multi-region, disaster-recovery
+needs: replicas, cap
+goal: Decide how much a lost region may cost, before it is lost.
+---
+Two numbers settle nearly everything here. **RPO**: how much data may be lost, in time? **RTO**: how long may you be down?
+
+::table
+plan | RPO | RTO | cost
+Backups in another region | hours | hours to a day | small
+A small copy, database follows | seconds | tens of minutes | moderate
+A full copy, standing by | seconds | minutes | double
+Both active | zero to seconds | seconds | double, and all of Strand 10
+::
+
+::ask disaster-recovery
+When did you last have a backup?
+- Last night at three. The job reports success each morning :: It reports that it wrote something.
++ When we last *restored* one, and looked at the result :: In 2017 GitLab found out during an emergency that of its five ways of backing up, none worked as expected {gitlab}. A restore nobody has rehearsed is a hope.
+- We do not need one, since we have three replicas instead :: A replica copies your `DELETE` within a second.
+::
+
+## Who may write, and where?
+
+**One region writes**, others read. Simple. Users far away wait for their writes, and changing over is a deliberate act.
+
+**Each user has a home region.** Their data is written there. Quick for them, and laws about where data must stay are easy to follow. If a region fails, *its* users are affected.
+
+**Everyone writes everywhere.** Then the same record can be changed in two places at once, and you need rules for conflicts, or agreement at the price of 70 ms for each write.
+
+::ask multi-region
+A payment company wants “active-active in three regions, no data loss, writes under 10 ms”. What do you tell them?
+- That takes good engineers :: And different physics.
++ Two of these contradict each other :: No loss means waiting for another region, tens of milliseconds away. Choose: a second data centre 1 ms away for no loss *and* speed, plus a distant one that is some seconds behind for disasters.
+- Buy a distributed database :: It obeys the same speed of light.
+::
+
+What fails with a whole region is often not the machines but what is *shared* by all regions: DNS, the login service, the tool for releases, the one configuration store. And the healthy region gets double the traffic at the very moment when its caches are cold.
+
+::write
+Your only region has just failed. You have a follower database elsewhere, some seconds behind. Write the first five things you do, in order.
+- Say that it is happening: a status page, and one person in charge
+- Decide whether to change over at all, against waiting. How long will it last?
+- Make sure that the old region can no longer write, so that there are never two leaders
+- Promote the follower, note how far behind it was, and start the services with enough capacity
+- Switch DNS or the balancer, and let traffic in step by step
+- Afterwards: find out what the lost seconds contained, and who has to be told
+::
+
+::card disaster-recovery
+RPO and RTO: what does each limit?
+= RPO: how much recent data may be lost. RTO: how long you may be down.
+::
+::card disaster-recovery
+Why is a replica not a backup?
+= It repeats every mistake at once, including a deletion.
+::
+::card multi-region
+No loss at all when a region dies: what does that cost each write?
+= A round trip to another region before it is confirmed.
+::
+
+=== lesson cheap
+title: Somebody pays for this
+strand: 12
+min: 8
+teaches: erasure-coding, cost
+needs: envelope
+goal: Put a price on a design, and lower it without lowering the promise.
+---
+You keep a petabyte of photos, three copies each. That is three petabytes of disks. Can you be just as safe with less?
+
+::ask erasure-coding
+Cut a file into 10 pieces and calculate 4 more from them, so that *any* 10 of the 14 are enough to rebuild it. How does that compare with 3 copies?
++ It survives 4 lost disks instead of 2, and takes 1.4 times the space instead of 3 :: This is **erasure coding**, usually Reed–Solomon. Large object stores rely on it, S3 among them {s3}.
+- It is less safe, since no single disk has the whole file any more, and each piece is needed :: That sounds right and is wrong.
+- It is about the same, only more complicated to calculate :: Better on both counts. There has to be a catch.
+::
+
+The catch: to read a file whose piece is missing, you fetch ten others and calculate. Repairing one dead disk moves ten times its content over the network. Small files are not worth cutting up. So: **copies for what is hot, coding for what is cold.** Facebook moved photos from Haystack to such a store as they aged.
+
+## Three things on the bill
+
+Computing, storing, and **sending out**. People forget the third.
+
+::run
+# Prices are examples in the right order of magnitude. Look up today's before you decide.
+stored_tb, sent_tb, servers = 500, 300, 40
+prices = {"object storage, per TB": 23, "sent to the internet, per TB": 80, "server, per month": 150}
+storage = stored_tb * 23
+egress = sent_tb * 80
+compute = servers * 150
+total = storage + egress + compute
+for name, v in [("storage", storage), ("sending", egress), ("servers", compute)]:
+    print(f"{name:<9}{v:>8,} a month  {v / total:.0%}")
+::
+
+::ask cost
+In this sum, what would lower the bill most?
+- Smaller servers, since most of them are hardly busy, and fewer of them at night when nobody is there :: They are the smallest item.
++ Send less: compress harder, serve from a CDN with cheaper traffic, do not send what nobody looks at :: Smaller pictures also load faster. Cost and quality do not always pull in opposite directions.
+- Delete photos that nobody has opened in the last two years :: Moving them to a cheaper class does nearly as much, without upsetting anyone.
+::
+
+Calculate **per something that matters**: per thousand page views, per active user, per order. “€41,500 a month” says nothing. “3 cents per order” can be compared with what you earn from one.
+
+::note heuristic
+Before you optimise: is the thing used at all? Forgotten test systems, disks attached to nothing and logs that nobody reads are the cheapest savings there are.
+::
+
+::mission small-budget
+
+::card erasure-coding
+Ten data pieces plus four calculated ones: how much space, and how many losses?
+= 1.4 times the space, and any four pieces may be lost.
+::
+::card erasure-coding
+What does erasure coding cost compared with copies?
+= Reads with a missing piece and repairs must fetch many pieces and compute. So it suits cold data.
+::
+::card cost
+Which item of a cloud bill is most often forgotten in designs?
+= Data sent out to the internet or between regions.
+::
+
+=== lesson inference
+title: Serving a machine that talks
+strand: 12
+min: 10
+teaches: llm-serving, continuous-batching
+goal: Apply everything about queues and memory to the newest kind of server.
+---
+A language model answers one **token**, a piece of a word, at a time. To produce the next one, it looks back at everything so far. A GPU costs as much as a car, and wants to be busy.
+
+There are two phases. **Prefill** reads your question all at once: a lot of computing. **Decode** produces token after token: little computing each time, but the whole model has to pass through memory for each one. So decoding is limited by *memory bandwidth*, and a GPU that serves one person alone is nearly idle.
+
+::ask llm-serving
+What helps, if one request leaves the GPU nearly idle?
+- A faster GPU, which finishes each one sooner :: It would be idle faster.
++ Handle many requests in one pass :: The model passes through memory once and serves thirty people instead of one. **Batching** is what makes it affordable at all.
+- Shorter answers, so that the next one can begin :: Fewer tokens, the same waste per token.
+::
+
+## People who finish early
+
+Answers have different lengths, and you do not know them in advance.
+
+::sim batch
+
+**Continuous batching** decides anew after every single token who is in the batch. Orca introduced this in 2022, as “iteration-level scheduling” {orca}.
+
+## Memory is the seat in the theatre
+
+For each token so far, the model keeps some intermediate results, the **KV cache**, so as not to compute them again. It grows with every token.
+
+::num unit=requests tol=0.12 concept=llm-serving
+A GPU has 40 GB left beside the model. A request needs about 0.5 MB per token, and is 2,000 tokens long. How many fit at once?
+= 40
+2,000 × 0.5 MB = 1 GB each, so 40. No matter how fast the chip is, there are 40 seats.
+::
+
+Older systems reserved the longest possible answer for each request. The authors of **vLLM** found that only 20 to 38% of that memory held anything useful {vllm}. Their remedy is one you know: cut memory into **pages**, hand them out as needed, and let requests with the same beginning share them. An operating system's idea from the 1960s, on a GPU.
+
+::ask llm-serving
+What do you promise users of a chat, and measure?
++ The time to the first token :: The silence before anything appears. It grows with queueing and long questions.
++ The time between tokens :: It has to be faster than people read.
+- The time for the whole answer, as a single number :: A long answer takes longer. That says nothing about how good you are.
+::
+
+::note heuristic
+Two levers before you buy more GPUs: do not compute the same prefix twice (**prefix caching**), and send easy questions to a smaller model. Limit requests by *tokens*, not by their number.
+::
+
+::task batcher
+
+::card continuous-batching
+What does continuous batching change?
+= Requests join and leave the batch after every token, so finished ones do not hold a place.
+::
+::card llm-serving
+What usually limits how many requests a GPU serves at once?
+= Memory for the KV cache, which grows with each request's tokens.
+::
+::card llm-serving
+Which two times do you measure for a chat model?
+= Time to first token, and time between tokens.
+::
+
+=== lesson incidents
+title: Afterwards
+strand: 12
+min: 8
+teaches: incident-response
+goal: Lead an outage calmly, and learn more from it than a name.
+---
+All the graphs are red, and eleven people talk at once in one channel. The first need is not a clever idea. It is a person who says: “I'm leading this. You look at the database. You write to the customers. Everyone else, please listen.”
+
+::ask incident-response
+You suspect the release from ten minutes ago, but you do not understand how it could cause this. What do you do?
+- Read the code until you understand it :: Users are waiting while you read.
++ Take it back now, and understand it later :: **Mitigate first.** If it was not that, you have lost two minutes and crossed off a suspect.
+- Write a repair and release it :: A second untested change, in a hurry, on top of the first.
+::
+
+Say every ten or fifteen minutes what you know, what you are doing and when you will report next, even if nothing is new. Silence makes people start their own investigations.
+
+## The most important question
+
+A week later you write it down {sre}. GitLab's engineer who deleted the wrong directory was tired, late at night, on one of two identical terminal windows {gitlab}.
+
+::ask incident-response
+What is the most useful cause to write down?
+- An engineer made a mistake: tired, late at night, and in the wrong one of two windows :: True, and useless. Someone will always make a mistake.
++ One command could delete the main database, both windows looked alike, and no backup had been tested :: Each of these can be changed. “Be more careful” cannot be deployed.
+- Bad luck. Several unlikely things came together in one night, which will not happen again soon :: It will happen again.
+::
+
+Ask “how did it make sense at the time?” rather than “who?”. This is not kindness alone. Where people get blamed, they stop telling you what happened, and that is the only thing you have to learn from.
+
+A post-mortem without actions is a story. With thirty it is a wish list. Three, with a name and a date each, get done.
+
+::write
+Think of something that went wrong, at work or at home. Write it without naming anyone: what happened, what made it possible, what would have made it smaller, and one change.
+- A timeline of facts, not opinions
+- Several conditions that came together, not one single cause
+- What went well, and what was only luck
+- How it could have been noticed earlier
+- A change to the system, not an appeal to be careful
+::
+
+::note desk
+In Defend, under Outages, there are real ones, told from the companies' own reports. You look for the cause while the clock runs. Take one now, while this is fresh.
+::
+
+::card incident-response
+A recent release is suspect, but you do not understand why. What do you do?
+= Roll it back first. Understand it later.
+::
+::card incident-response
+Why are good post-mortems written without blame?
+= People keep telling what really happened, and “be careful” is not a change you can make to a system.
+::

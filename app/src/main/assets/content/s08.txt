@@ -1,0 +1,342 @@
+=== lesson cache
+title: The next best query is a cached one
+strand: 8
+min: 9
+teaches: caching, hit-rate
+goal: Decide what to cache, and know what the number really means.
+---
+The fastest query is the one you never make. The next best is the one somebody already made for you.
+
+::code python
+def get_product(pid):
+    p = cache.get(f"product:{pid}")
+    if p is None:                                  # a miss
+        p = db.query("SELECT … WHERE id = %s", pid)
+        cache.set(f"product:{pid}", p, ttl=300)
+    return p
+::
+
+This is **cache-aside**, the most common form. The application looks in the cache first and fills it when something is missing. It works because the world is uneven: a few products get most of the visits.
+
+::num unit=times tol=0.02 concept=hit-rate
+A cache answers 99% of the reads. After a change it answers 98%. By what factor does the load on the database grow?
+= 2
+The database sees the misses: 1% before, 2% now. Double. A hit rate of 99% looks almost the same as 98% on a graph, and it is twice the work for the thing behind. Watch the *miss* rate.
+::
+
+::ask hit-rate
+Your database can take 5,000 reads a second. With a cache at 95% hits you serve 80,000. The cache restarts empty. What happens?
+- Pages are a bit slower for a while, until the cache has filled again by itself :: Look at the numbers.
++ 80,000 reads hit a database built for 5,000, and it goes down :: Then the cache can never fill, since filling it needs the database. The cache was not an optimisation. It was load-bearing.
+- Nothing. The database holds all of the data, and caches are optional :: This one stopped being optional at 5,000.
+::
+
+So there are two kinds of caches. One makes things **faster**, and you can lose it. The other makes them **possible**, and it needs the care of a database: replicas, slow warming, a limit on what may pass through to the store behind.
+
+::ask caching
+Which are good to cache?
++ Exchange rates that change once an hour :: Read often, changed rarely, a little age is fine.
+- A user's account balance, shown right after a transfer :: Being old by ten seconds is being wrong here.
++ The result of a slow report that many people open :: Expensive, and the same for everyone.
+- A search with random words, different every time :: Nobody asks the same thing twice. You would fill memory with things nobody wants again.
+::
+
+::note covise
+In a running Covise system the cache block shows its hit ratio. In the tutorial it passes 80% after the first few clicks, and the line to the database almost disappears.
+::
+
+::card hit-rate
+The hit rate falls from 99% to 98%. What happens to the load behind?
+= It doubles. Watch the miss rate, not the hit rate.
+::
+::card caching
+When has a cache become load-bearing?
+= When the store behind could not carry the traffic without it. Then a cold cache is an outage.
+::
+
+=== lesson stale
+title: Two hard things
+strand: 8
+min: 9
+teaches: invalidation, eviction, stampede
+goal: Keep copies fresh enough, and survive the moment they vanish.
+---
+There is an old joke by Phil Karlton that only two things are hard in computer science: cache invalidation and naming things. This is about the first.
+
+You change a price. The cache still has the old one. What do you do?
+
+::ask invalidation
+Your code updates the database, then writes the new value into the cache. Two updates arrive at almost the same time. What can go wrong?
+- Nothing. Each request writes the value that it has just stored, so both of them are right :: Each does, but not in the order you think.
++ The first update's slower cache write lands last, and the cache keeps the older price :: The database has the newest value, the cache the one before, until it expires. **Delete** the key instead of writing it. The next reader fetches the truth.
+- The database rejects the second update, and the cache keeps a price that was never stored :: It accepts both, in order.
+::
+
+Deleting has a narrower gap of its own: a reader who missed *before* your update may store the old value just *after* your delete. Facebook closed it with leases: the cache hands out a ticket on a miss, and a delete cancels the ticket {memcache}. For most systems the answer is simpler. Delete on change **and** give everything an expiry time. When the first fails, the second limits how long you are wrong.
+
+::ask invalidation
+How long should things live in the cache?
+- As long as possible, since that gives the best hit rate :: And a high wrongness.
++ As long as the business can bear them to be out of date :: That is a question for people, not for Redis. “A price may be 60 seconds old” is a decision someone has to sign.
+- One minute, which is the standard for web applications :: There is none.
+::
+
+## When it is full
+
+::sim evict
+
+LRU is a sensible default. Know what defeats it: a long scan that nobody will repeat. Newer policies make a newcomer prove itself before it may push out a favourite.
+
+## When everyone misses
+
+::sim stampede
+
+A **stampede** needs only one popular key. Three remedies: let one request rebuild while the others wait, serve the old value meanwhile, or refresh a little early. And add a random amount to expiry times. If you load a thousand keys at noon, all with an hour to live, you have booked an outage for one o'clock.
+
+::task lru
+::mission cache-cold
+::task bug-cache
+
+::card invalidation
+After a database write, should you update the cache entry or delete it?
+= Delete it. Two concurrent updates can write the cache in the wrong order. Add an expiry as a safety net.
+::
+::card stampede
+Name two protections against a cache stampede.
+= Let one request rebuild while others wait or take the old value. Refresh slightly before expiry.
+::
+::card eviction
+What kind of access ruins an LRU cache?
+= A long scan of items that are read once. It pushes out everything that is really used.
+::
+
+=== lesson replicas
+title: The understudy
+strand: 8
+min: 10
+teaches: replication, replication-lag, failover
+goal: Add read copies and a stand-in, and know what each can do to you.
+---
+One database holds everything. If its disk dies, so does the company. So you keep a second machine that receives the write-ahead log and replays it. That is a **follower**. The one that takes the writes is the **leader**.
+
+::arch
+# One machine. A single dead disk is the end.
+api fastapi-service 1,0
+db postgres 1,1 leader
+api -> db
+# The log streams to a follower. It can take over, and it can answer reads.
+api fastapi-service 1,0
+db postgres 0.4,1 leader
+r postgres-replica 1.6,1 follower
+api -> db
+api -> r
+r -> db
+::
+
+You get two things: somebody to take over, and more hands for reading. For most products reads are the bulk, so this buys years.
+
+## A small distance in time
+
+::sim lag
+
+::ask replication-lag
+A user changes their name, the page reloads from a follower and shows the old one. They change it again, and again. What is the lightest repair?
+- Make every follower confirm before a write is done :: It works, and a single slow follower now slows down every write.
++ For a while after a write, send that user's reads to the leader :: This is **read your own writes**. Others may see the change a second later and will never know.
+- Read everything from the leader :: Then why have followers?
+::
+
+There is a subtler one. Two reads in a row go to different followers, and the second is further behind. Comments appear and vanish again. Keep each user on one follower for a while and time only moves forward.
+
+## Taking over
+
+The leader goes silent. Is it dead? You learned that you cannot know. Promote too early, and there are two leaders, both taking writes: **split brain**. Wait too long, and you are down.
+
+::ask failover
+A follower takes over. The old leader had confirmed 200 writes which it had not yet sent on. Now it comes back. What do you do with them?
+- Send them to the new leader now :: Meanwhile the new one has handed out the same order numbers to other people.
++ There is no good answer left :: Usually they are set aside, and someone has to look. This is the price of **asynchronous** replication. GitHub met it in 2018: 43 seconds of a broken link, followed by more than 24 hours of careful repair {github2018}.
+- They are safe, since the leader confirmed them :: To the user, yes. To its follower it said nothing.
+::
+
+With **synchronous** replication at least one follower confirms each write. Nothing confirmed is lost, each write waits for a round trip, and if that follower stops, so do writes, unless you have another. Many run one synchronous follower nearby and an asynchronous one far away.
+
+::note covise
+A **Postgres replica** block streams from its primary, and services can be told to send reads there. Covise does not fail over by itself: promoting is a job for tools such as Patroni, or for a managed database.
+::
+
+::mission more-readers
+
+::card replication-lag
+A user does not see their own change. What is the cheapest cure?
+= Send that user's reads to the leader for a while after a write.
+::
+::card failover
+What can be lost when an asynchronous follower takes over?
+= Writes the old leader had confirmed but not yet sent on.
+::
+::card failover
+What is split brain?
+= Two machines that both believe they are the leader and both accept writes.
+::
+
+=== lesson edge
+title: A copy in every city
+strand: 8
+min: 9
+teaches: cdn, http-caching
+goal: Move the answer closer than any server of yours can be.
+---
+Your servers are in Frankfurt. A visitor in São Paulo needs 200 ms for each round trip, and a new page needs several. You cannot speed up light. You can put a copy of the page in São Paulo.
+
+A **CDN** is a set of caches in hundreds of cities. DNS or a shared address leads each visitor to a near one. If it has the file, your servers never hear about it.
+
+::num unit=Gbit/s tol=0.05 concept=cdn
+A video event streams at 5 Mbit/s to 2 million people. The CDN answers 98% from its caches. How many Gbit/s must your own servers deliver?
+= 200
+2 million × 5 Mbit/s = 10,000 Gbit/s. 2% of that is 200. Without the caches you would need 10 Tbit/s.
+::
+
+## You write the rules
+
+Caches obey headers {cache9111}.
+
+::code http
+Cache-Control: public, max-age=31536000, immutable      ← app.4f9a1c.js, a new name for each version
+Cache-Control: public, s-maxage=60, stale-while-revalidate=300   ← the news page
+Cache-Control: private, no-store                        ← your bank balance
+ETag: "v42"                                             ← “has it changed since v42?”  304: no
+Vary: Accept-Encoding                                   ← these requests differ by this header
+::
+
+::ask http-caching
+You release a new `app.js`, but visitors keep the old one for a day. What is the neatest way out?
+- Write on the page that people should clear their cache, with a short guide for each browser :: You cannot reach them, and half would not know how.
++ Give each version its own name, such as `app.4f9a1c.js`, and let it be cached for ever :: The page points to the new name. Nothing ever has to be invalidated.
+- Set the lifetime to zero, so that every visitor always gets the newest one :: Now everyone loads everything every time.
+::
+
+::ask http-caching
+A CDN is told to cache every page for 60 seconds. One page shows “Hello Ann, your 3 orders”. What happens?
+- Ann sees slightly old orders :: That is the small half of it.
++ The next visitors see Ann's orders :: It has happened to well-known companies. What depends on the person must be `private`, or be loaded separately. Serve the frame from the cache and the personal part from your API.
+- The CDN notices the cookie and does not cache :: Many do by default. Do not build on it without having checked.
+::
+
+A CDN also stands *in front* of you. It absorbs floods, ends TLS close to the user, and can go on serving an old copy when your servers are down. In return, it has become a part whose outage is yours.
+
+::card http-caching
+How do you let a script be cached for ever and still release new versions?
+= Put a hash of its content in the file name. A new version has a new name.
+::
+::card http-caching
+What does stale-while-revalidate do?
+= The cache answers with the old copy at once and fetches a fresh one in the background.
+::
+::card cdn
+What does a CDN improve besides speed?
+= It takes most of the load, ends TLS near the user, absorbs attacks, and can serve old copies when you are down.
+::
+
+=== lesson precompute
+title: Do the work before anyone asks
+strand: 8
+min: 9
+teaches: denormalisation, fan-out
+goal: Choose between paying when writing and paying when reading.
+---
+You open a social app and see the newest posts from the 300 people you follow. Somewhere, somebody had to put that list together. When?
+
+::ask fan-out
+A post is read about 100 times for each time one is written. When should the list be assembled?
+- When someone looks: fetch the latest from 300 people and merge :: Every opening of the app costs 300 lookups. Reads are the common case, and you made them the expensive one.
++ When someone posts :: Put the post's id into the ready-made list of every follower. One write becomes many, once. Then each reader fetches one list.
+- Once an hour, for everybody :: Then “new” is an hour old, and most lists are never opened.
+::
+
+That is **fan-out on write**. Twitter described it like this in 2013, with the lists held in Redis, and with the problem that comes next {twitter}.
+
+::num unit=seconds tol=0.05 concept=fan-out
+An account with 100 million followers posts. Your system inserts 500,000 list entries per second. How many seconds until the last follower has it?
+= 200
+200 seconds, during which replies overtake the post they answer. And during those 200 seconds you do nothing else.
+::
+
+So: **both**. Ordinary people fan out on write. The few giant accounts are merged in when somebody reads. Two code paths are uglier than one, and the uneven world demands them.
+
+## The general idea
+
+Any answer can be computed when it is asked for, or stored ready-made and kept up to date. The second is **denormalisation**: the same fact in several places. A counter beside the post. The customer's name copied onto the order. A whole separate table shaped like the screen, a **read model**.
+
+::ask denormalisation
+You store `comment_count` on each post. How does it come to be wrong?
++ A comment is saved and the process dies before it increases the counter :: Do both in one transaction, or derive the count from events.
++ Two comments are saved at once, and both read 7 and write 8 :: Use `count = count + 1`, not a value you read before.
+- The database rounds large numbers when it adds to them, and the error grows with time :: No.
+::
+
+Copies drift. Plan how they are repaired: a job at night which recomputes some of them and reports how many were wrong. That number tells you how much to trust the rest.
+
+::note covise
+The **Read model** block is this pattern: it consumes a Kafka topic, keeps its own table, reports how far behind it is, and can be rebuilt by replaying the topic.
+::
+
+::card fan-out
+Fan-out on write or on read: who suits which?
+= Write: ordinary authors, many readers. Read: a few authors with huge followings. Large systems use both.
+::
+::card denormalisation
+What new duty comes with storing an answer ready-made?
+= Keeping each copy up to date, and having a way to find and repair those that drifted.
+::
+
+=== lesson sketches
+title: Almost right, in twelve kilobytes
+strand: 8
+min: 7
+teaches: sketches
+needs: lsm
+goal: Count the uncountable by accepting a small error.
+---
+How many different people visited today? To be exact you remember every id you have seen. For a billion visitors that is many gigabytes, for one number, for one day, for one page.
+
+Try something else. Hash each id into random-looking bits, and remember only the *longest run of zeros* at the start of any hash.
+
+::ask sketches
+You saw a hash that starts with 20 zeros. What does it suggest?
+- That the hash function is broken, and needs replacing :: Random bits do that now and then.
++ That you have seen about a million different ids :: 20 zeros turn up once in 2²⁰, about a million. And seeing the same visitor again changes nothing, because their hash is the same.
+- That there were 20 different visitors so far :: No.
+::
+
+One such guess is wild. So use a few bits of the hash to spread the ids over thousands of small counters and combine them. That is **HyperLogLog**. In Redis it takes 12 KB, for any number of items, with a standard error of 0.81%.
+
+There is a whole family:
+
+::table
+question | sketch | the error
+Have I seen this? | Bloom filter | sometimes yes when it should be no
+How many different ones? | HyperLogLog | off by about 1%
+How often did this occur? | Count-min sketch | never too low, sometimes too high
+What is the 99th percentile? | t-digest, DDSketch | a small relative error
+::
+
+::ask sketches
+What makes them so useful in a distributed system?
++ Two sketches can be merged, and the result is the same as if one had seen everything :: Each server keeps its own and you combine them when asked. You cannot do that with a percentile or a count of distinct users.
+- They are always exact as long as the number of items is small :: Not in general.
+- They can also list the items they have seen, in the order in which they arrived :: They cannot. They only answer their one question.
+::
+
+::sim bloom
+
+::task hyperloglog
+
+::card sketches
+What does HyperLogLog answer, and at what price?
+= How many different items, within about 1%, in 12 KB, whatever the number.
+::
+::card sketches
+Why can sketches from many servers be combined?
+= They are built so that merging two gives the same as one that saw both streams.
+::

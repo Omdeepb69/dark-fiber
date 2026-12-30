@@ -1,0 +1,344 @@
+=== lesson silence
+title: Silence has three meanings
+strand: 7
+min: 8
+teaches: partial-failure, timeout
+goal: Accept that you cannot tell slow from dead, and decide anyway.
+---
+You call a colleague. No answer. They may be out, or on another call, or their phone fell into a lake. All you have is silence.
+
+On one machine, things work or they crash, and mostly together. Across a network, **some parts fail while others go on**, and those that go on cannot be sure. This single fact makes distributed systems a subject of their own.
+
+::ask partial-failure
+Service A calls B and hears nothing. Which could be true?
++ The request never arrived :: Possible.
++ B did the work and the answer was lost :: Possible. From A it looks the same.
++ B is still working on it :: Possible too, and the answer may arrive just after A gives up.
+::
+
+So A has to choose a moment when it stops waiting. That is a **timeout**. It does not tell you what happened. It only says that you decided to stop.
+
+::ask timeout
+A client library has no timeout by default. B hangs. What happens to A?
+- A gets an error from the library after a while, and can go on to answer its user :: Some libraries wait for ever, literally.
++ A's threads and connections all end up waiting for B, one by one, until A cannot answer anyone :: B's problem has become A's, and soon that of A's callers.
+- Only the requests that need B are affected. Everything else in A runs on as before :: At first. They hold resources that all the others need.
+::
+
+How long? Look at how long B *usually* takes, and pick something a little above its worst normal day. Amazon's engineers describe choosing an acceptable rate of false alarms, say 0.1%, and using B's p99.9 {awstimeouts}.
+
+## The clock on the wall
+
+A calls B, B calls C. If each has its own timeout of 5 seconds, C may still be working hard on a request whose user left long ago.
+
+::num unit=ms tol=0.02 concept=timeout
+The user waits at most 1,000 ms. A spends 100 ms before it calls B. B spends 150 ms before it calls C. How long may C take at most?
+= 750
+1,000 − 100 − 150 = 750, a bit less for the way back. Pass on a **deadline**, the moment when it is all over, rather than a fresh allowance at each step. gRPC does this for you.
+::
+
+::note principle
+Every call to another machine needs a timeout. If you do not know which value to choose, choose one anyway, write down why, and measure.
+::
+
+::note covise
+Each connection in Covise has a **Timeout**, 5 seconds by default. The [slow-partner mission](mission:slow-partner) shows what that default costs when the other side stops answering.
+::
+
+::card partial-failure
+A call gets no answer. What do you know about whether the work was done?
+= Nothing. Request lost, work unfinished, or answer lost: all look the same.
+::
+::card timeout
+How do you choose a timeout?
+= From the other side's measured latency: a little above its p99.9, and never more than your own caller will wait.
+::
+::card timeout
+What is better than a separate timeout at each step?
+= One deadline passed along, so that nobody works for a caller who has already left.
+::
+
+=== lesson retries
+title: Try again, but not like that
+strand: 7
+min: 10
+teaches: retry, backoff-jitter, metastable
+needs: idempotent
+goal: Retry without finishing off what you wanted to help.
+---
+A packet was lost, a server was just restarting. You try again and it works. Retries hide most small faults so well that people sprinkle them everywhere. That is how a small fault becomes a large one.
+
+::num unit=requests tol=0.01 concept=retry
+A page calls A, A calls B, B calls the database. Each of these three callers tries up to 3 times. The database is down. How many attempts does it get for one page?
+= 27
+3 × 3 × 3 = 27. The database is in trouble *because* it is overloaded, and it now gets 27 times the work. Retry at one level only, usually the one closest to the failure or the one closest to the user.
+::
+
+::sim retry
+
+Look at “retry at once”. The outage ended. The system did not come back. Overload makes requests fail, failures make retries, retries make overload. The cause has gone and the effect keeps itself alive. Such a state is called **metastable**, and it appears in a remarkable number of large outages {metastable}. Google's operators call the spreading version a cascading failure, and their advice begins with the same step: less load first {srecascade}.
+
+::ask metastable
+You are in that state, and all servers are healthy. What gets you out?
+- Wait. With the cause gone, the system will recover by itself within minutes :: The loop feeds itself. It can last for hours.
++ Cut the load sharply, let the queues empty, and let the traffic return step by step :: You have to break the loop, not the original cause.
+- Restart the servers one by one, so that each begins with an empty queue :: Each returns to the same storm, now with a cold cache.
+::
+
+## A retry that behaves
+
+::code python
+delay = min(cap, base * 2 ** attempt)
+sleep(random.uniform(0, delay))
+::
+
+**Exponential backoff** waits longer each time. **Jitter** makes the wait random, so that those who failed together do not come back together. Marc Brooker's measurements at AWS found that this “full jitter” does the least work overall {jitter}.
+
+Two more rules. Retry only what is **safe to repeat** and **likely to help**: a timeout or a 503, never a 400. And keep a **budget**: retries may be at most, say, 10% of all requests. When everything fails, a budget turns them off by itself.
+
+::ask retry
+Your client library retries three times with backoff. Partners say you add load when they are down. What helps most?
+- More attempts, further apart :: The amount stays.
++ A retry budget, or a circuit breaker :: Backoff spreads the load over time. Only these reduce it.
+- A shorter timeout :: More failures, and so more retries.
+::
+
+::task backoff
+::mission retry-storm
+
+::card retry
+Three layers each try 3 times. How many calls can reach the bottom?
+= 27. Retry at one layer.
+::
+::card backoff-jitter
+What does jitter prevent?
+= Clients that failed at the same moment coming back at the same moment.
+::
+::card metastable
+What is a metastable failure?
+= A bad state that keeps itself going after its trigger has gone, such as overload fed by retries.
+::
+::card retry
+What does a retry budget do that backoff does not?
+= It limits the total extra load. When most requests fail, retries stop.
+::
+
+=== lesson breakers
+title: Let it go
+strand: 7
+min: 9
+teaches: circuit-breaker, bulkhead, load-shedding, degradation
+goal: Keep one bad dependency from taking you along.
+---
+Your product page shows recommendations. They come from another team's service. One evening it takes 30 seconds to answer. Your page needs it for one small strip at the bottom, and now nobody can buy anything.
+
+::write
+Before you read on: what would you change so that this evening goes unnoticed? Think of at least two things.
+- Give the call a short timeout, a few hundred milliseconds for a strip nobody would miss
+- Stop calling after repeated failures, and try again after a while
+- Show the page without the strip, or with a stored list of best-sellers
+- Limit how many threads or connections this one call may use
+- Load the strip separately, after the page
+::
+
+Each of those has a name.
+
+**Circuit breaker.** Count failures. After enough of them, stop calling and fail at once. After a pause, let one call through. If it works, close again.
+
+::sim breaker
+
+**Bulkhead.** A ship's hull is divided so that one leak floods one compartment. Give recommendations 10 of your 200 threads. When they hang, you lose 10.
+
+**Graceful degradation.** Decide in advance what the smaller answer looks like. An old price with a note, a feed without counters, search without spelling correction. It is a product decision, so take it together with those who own the product, on a calm day.
+
+::ask circuit-breaker
+The breaker to the *payment* service is open. What do you show?
+- “Thank you for your order”, and try to take the payment later in the background :: Then you ship goods for free.
++ “We can't take payment right now. Your basket is safe, try again in a few minutes” :: Not everything has a fallback. A quick and honest no is still better than a spinner.
+- A loading sign, while you keep calling. This one is too important to give up :: It holds your threads and gives the other side no rest.
+::
+
+## When you are the one in trouble
+
+**Load shedding** is the same idea from the other side. You get 1,000 requests a second and can serve 600. If you take them all, each waits so long that its user has left when the answer comes. You work at full speed and nobody is served.
+
+::ask load-shedding
+What should an overloaded service refuse first?
++ Work whose deadline has already passed :: Nobody is waiting for it.
++ Unimportant work: prefetching, statistics, crawlers :: Say beforehand what matters. A checkout beats a thumbnail.
+- The newest requests, always. The queue must be fair :: The oldest in the queue are the ones most likely to be too late. Under overload, serving the newest first can save more users.
+::
+
+::task breaker
+::mission slow-partner
+
+::card circuit-breaker
+What are the three states of a circuit breaker?
+= Closed: calls flow, failures are counted. Open: fail at once. Half-open: one trial call decides.
+::
+::card bulkhead
+What does a bulkhead limit?
+= How many of your threads or connections one dependency can hold.
+::
+::card load-shedding
+Why does an overloaded service that accepts everything serve nobody?
+= Every request waits until its user has given up. Refusing some early lets the rest finish in time.
+::
+::card degradation
+When should you decide what the degraded page looks like?
+= Before the failure, with the people who own the product.
+::
+
+=== lesson tail
+title: Waiting for the slowest
+strand: 7
+min: 8
+teaches: tail-latency, hedging
+needs: percentiles
+goal: See why rare slowness rules large systems.
+---
+A search is split over a hundred servers, each with a hundredth of the documents. Each answers in 10 ms, except once in a hundred times, when it takes a second. A garbage collection, a busy disk, a neighbour on the same machine.
+
+::num unit=% tol=0.05 concept=tail-latency
+What percentage of searches takes a second or more?
+= 63
+1 − 0.99^100 = 0.63. Most searches are slow, though every server is fast 99% of the time. Jeff Dean and Luiz Barroso use this very example {tail}.
+::
+
+::sim tail
+
+You will never make every server fast every time. So build the whole to be fast out of parts that sometimes are not, as you build reliable systems out of parts that fail.
+
+**Hedge.** Send the request to one replica. If it has not answered by, say, the p95 time, send it to a second one and take the first reply. Google measured this on a benchmark that reads 1,000 values spread over 100 servers: hedging after 10 ms cut the p99.9 from 1,800 to 74 ms, with 2% more requests.
+
+::ask hedging
+When must you *not* hedge?
++ When the request is not safe to do twice :: Both may be carried out.
++ When the replicas are slow because of overload :: You would add load to the cause.
+- When there are three replicas instead of two :: That is when it works well.
+::
+
+**Good enough.** A search engine may answer after 95 of 100 parts have replied. Nobody misses the rest. This is a decision about the product: an account balance needs every part.
+
+**Fewer parts.** Each server you do not ask cannot be slow. It is the cheapest cure, and the one most easily forgotten.
+
+::card tail-latency
+A request needs 100 servers, each slow 1% of the time. How many requests are slow?
+= About 63%.
+::
+::card hedging
+How does a hedged request work?
+= If a replica is late, past its p95 say, ask a second and take whichever answers first. Only for work that is safe to repeat, and not under overload.
+::
+
+=== lesson nines
+title: The arithmetic of nines
+strand: 7
+min: 9
+teaches: availability, blast-radius
+goal: Calculate what a design can promise, and where the sum goes wrong.
+---
+::table
+availability | off per month | off per year
+99% | 7 hours | 3.7 days
+99.9% | 43 minutes | 8.8 hours
+99.99% | 4 minutes | 53 minutes
+99.999% | 26 seconds | 5 minutes
+::
+
+Between waking up, finding a laptop and understanding the graph, a person needs more than four minutes. So from four nines on, people are too slow, and repair has to be automatic.
+
+::num unit=% tol=0.001 concept=availability
+Your service needs a gateway, an API, a database and a login service, all at once. Each is up 99.9% of the time. What is the best you can promise, in percent?
+= 99.6
+0.999^4 = 0.996. Four things with three nines each give you less than three. In a chain, everything multiplies.
+::
+
+Copies work the other way round. Two copies, each up 99%, fail together only 0.01% of the time, *if* their failures have nothing to do with each other.
+
+::ask availability
+Two replicas in one rack, running the same version with the same configuration. What can take down both?
++ The rack's power or its switch :: Shared place.
++ A bad release :: Shared code. It is the most common one.
++ A certificate that expires :: Shared date.
++ One request that crashes whoever handles it, sent again to the next :: Shared input. A query of death.
+::
+
+So the arithmetic is an upper limit. What counts is what the copies have in *common*.
+
+## Small explosions
+
+You cannot prevent every failure. You can make sure that it hits few. Divide your customers into **cells**, each with its own servers and its own database. A bad release to one cell of twenty hurts 5% of them.
+
+**Shuffle sharding** is a lovely refinement, described by AWS {shuffle}. Give each customer their own random pair out of eight servers. There are 28 possible pairs. A customer who poisons theirs takes down only those with exactly the same pair, 1 in 28, while everyone else still has at least one healthy server.
+
+::run
+from math import comb
+for servers, each in [(8, 2), (20, 4), (100, 5)]:
+    print(f"{servers} servers, {each} each: {comb(servers, each):,} combinations")
+::
+
+::note principle
+Ask of every part: when this breaks, who notices? If the answer is “everyone”, that is your next task.
+::
+
+::mission lose-a-replica
+
+::card availability
+Four parts in a chain, each 99.9%. What is the whole?
+= About 99.6%. Chains multiply.
+::
+::card availability
+Why is “two copies at 99% give 99.99%” usually too good?
+= It assumes independent failures. Copies share code, configuration, power and input.
+::
+::card blast-radius
+What does splitting customers into cells achieve?
+= It does not prevent faults. It limits how many people each one reaches.
+::
+
+=== lesson gamedays
+title: Practise the fire
+strand: 7
+min: 7
+teaches: chaos-engineering
+goal: Run an experiment on failure without causing an outage.
+---
+Everyone has a plan for the database failing over. Few have watched it happen. Netflix took this to its conclusion: a program that kills servers at random, during working hours, when everyone is awake to see it {netflixchaos}.
+
+::ask chaos-engineering
+Why during working hours?
+- To save on night shifts :: Not the reason.
++ A server will die anyway :: Better at ten in the morning with everyone there than at three at night. And if it may happen any day, people build for it from the start.
+- Because there is less traffic :: There is more.
+::
+
+It is an experiment, not vandalism. It has five parts:
+
+1. **A normal state you can measure**: orders per minute, p99.
+2. **A belief**: “if one cache node dies, orders per minute do not change”.
+3. **A small cause**: one node, one minute, 1% of the users.
+4. **A way to stop it**, tested beforehand.
+5. **What you learned**, written down, right or wrong.
+
+::ask chaos-engineering
+The experiment goes as you believed. Was it a waste?
+- Yes, nothing was found :: You found out that something is true.
++ No. A belief has become a fact, until the next change :: That is why such tests are repeated, like any others.
+- Yes, you should break something bigger next time :: Bigger is not the aim.
+::
+
+A study of real failures in five distributed systems supports modest beginnings. Almost all catastrophic ones, 92%, came from wrong handling of errors that the software had *noticed*. And 58% could have been found by simple testing of the error-handling code {simpletesting}. Often an empty `catch` with a comment saying TODO.
+
+::note desk
+Take your running link shortener. Write down: “If Redis stops, redirects still work”. Inject **stop** on `cache` for 30 seconds under a small load. The tutorial's code reads the cache without a fallback, so you may be surprised. Repair it in `app/routes.py` and run the experiment again.
+::
+
+::card chaos-engineering
+What do you need before you inject a failure?
+= A measurable normal state, a belief to test, a small scope, and a tested way to stop.
+::
+::card chaos-engineering
+In a study of catastrophic failures in distributed systems, where did most come from?
+= Bad handling of errors the software had already detected: 92% of them.
+::

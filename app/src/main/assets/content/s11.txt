@@ -1,0 +1,272 @@
+=== lesson sharding
+title: Too big for one
+strand: 11
+min: 10
+teaches: sharding, shard-key, hot-partition
+goal: Choose the key that you will have to live with.
+---
+You have done it all: indexes, the largest machine, read replicas. Writes still grow, and all of them go to one leader. Now the data itself has to be split.
+
+::ask shard-key
+Shopify has a million shops with products, orders and customers. By what should the data be split?
+- By table: products here, orders there :: Every order touches both. You would have a network in the middle of each transaction, and the largest table still would not fit.
+- By order id, evenly spread :: Perfectly even, and a shop's order list now asks all the machines.
++ By shop :: Everything about one shop is on one machine. Nearly every question concerns one shop. That is what Shopify does {shopify}.
+::
+
+A good **shard key** has three qualities. Nearly every request *knows* it. It has *many* values. And no single value is *huge*. The third is the one that fails.
+
+::ask hot-partition
+A celebrity's shop runs a flash sale and gets 40% of all traffic. You add more shards. Does it help?
+- Yes. More machines give more capacity, and the load is shared among all of them :: Not for that shop.
++ No. One shop is on one shard, however many others there are :: That is a **hot partition**. You can move it to a shard of its own, put a cache or a queue in front, or split *that* key further. More machines alone change nothing.
+- Yes, provided that you use consistent hashing to place the keys :: It decides where a key lives. It does not cut a key in half.
+::
+
+## By range or by hash
+
+**Range**: A–F here, G–M there. Neighbours stay together, so “all from last week” reads one shard. But today's date is always the same shard, and all of today's writes go there. **Hash**: scatter by a hash of the key. Even, and ranges are gone.
+
+::table
+question | touches | cost
+Orders of shop 7 | one shard | as before
+All orders of today, over all shops | every shard | slow, and it grows with the number of shards
+A unique email address across all shops | every shard, or a table of its own | you must build what a constraint gave you for free
+Move a product from shop 7 to shop 9 | two shards | a distributed transaction
+::
+
+::note principle
+Sharding makes the questions that contain the key cheap for ever, and all others expensive. Write down your ten most frequent questions before you choose.
+::
+
+::note covise
+Covise's Postgres block is one machine, with replicas. For splitting data there are Cassandra and Kafka, both of which spread by a key that you choose. The bench shows a partition's limits in Kafka's case.
+::
+
+::card shard-key
+Three qualities of a good shard key?
+= Almost every request knows it, it has many values, and no single value is huge.
+::
+::card hot-partition
+Why does adding shards not help with a hot key?
+= One key lives on one shard. Split that key, isolate it, or shield it with a cache or queue.
+::
+::card sharding
+Which questions become expensive after sharding?
+= Those that do not contain the shard key: they must ask every shard.
+::
+
+=== lesson ring
+title: Moving house without moving everything
+strand: 11
+min: 8
+teaches: consistent-hashing
+goal: Add a machine without emptying every cache.
+---
+Four cache servers. Which one has the key? `hash(key) % 4`. Simple, even, no table to keep. Then you add a fifth.
+
+::num unit=% tol=0.05 concept=consistent-hashing
+What percentage of keys now belongs to a different server?
+= 80
+A key stays only if its hash gives the same remainder for 4 and for 5, which is the case for 4 of every 20. So 80% move. Practically the whole cache is cold at once, and the database gets everything.
+::
+
+A better way {karger97}: imagine a circle. Hash the *servers* onto it, and the keys too. Each key belongs to the next server clockwise. A new server lands somewhere and takes over only the stretch just before it. All the rest stay where they were.
+
+::sim ring
+
+::ask consistent-hashing
+With one point per server, what is unsatisfactory?
++ The stretches are of very different lengths, so load is uneven :: Chance decides.
++ When a server dies, all of its load falls on one neighbour :: Which may then die as well.
+- Too many keys move whenever a server is added or taken away :: Moving is what works well.
+::
+
+Give each server a hundred points instead of one, **virtual nodes**. The stretches average out, and a dead server's share is scattered over all the others. A stronger machine gets more points.
+
+There are relatives. **Rendezvous hashing** computes a score for each server and key, and the highest wins: no ring, a few lines of code, more computing. Google's **Maglev** builds a lookup table that is almost perfectly even and accepts that a few more keys move {maglev}. **Redis Cluster** has 16,384 fixed slots and a table saying who holds which. That is plain and practical: you can move single slots deliberately.
+
+::note heuristic
+Consistent hashing is a must where nobody can keep a table, as in many clients or many balancers. If you have a place for a table, fixed slots with an explicit map are easier to understand at three in the morning.
+::
+
+::task hash-ring
+
+::card consistent-hashing
+How many keys move when a fifth server joins four? With modulo, and on a ring?
+= Modulo: about 80%. Ring: about 20%, only those the new one takes.
+::
+::card consistent-hashing
+What are virtual nodes for?
+= Even load, and spreading a dead server's keys over all the others.
+::
+
+=== lesson sagas
+title: All or nothing, in several places
+strand: 11
+min: 10
+teaches: two-phase-commit, saga
+needs: idempotent
+goal: Carry out one business action across several databases.
+---
+A trip: flight, hotel, card. Three services, three databases. The card is refused after the flight has been booked.
+
+## Ask first, then do
+
+::ask two-phase-commit
+In a **two-phase commit**, a coordinator first asks all: *can you?* Each that says yes locks what it needs and promises to go through with it. If all say yes, the coordinator says *do it*. What is the worst moment for the coordinator to die?
+- Before asking anyone, since then nobody knows of the transaction :: Nothing has been promised.
++ After all said yes, before it announced the result :: Nobody may back out, since the answer might have been “do it”. Nobody may go ahead either. They hold their locks and wait.
+- After announcing it, when some have heard it and others have not :: It has written it down and will repeat it.
+::
+
+::sim commit
+
+It is truly atomic, and useful *inside* a system that owns all the parts. Spanner runs it with every participant itself a replicated group, so that the coordinator practically never disappears {spanner}. Between independent services, over the internet, with locks held at a partner's site: nobody will agree to that.
+
+## Do, and undo if necessary
+
+A **saga** is a chain of ordinary local transactions, each with an undoing one {sagas}. If step three fails, undo two, then one.
+
+::ask saga
+What does a saga *not* give you?
++ Isolation. Others can see the state in between :: For half a minute the hotel room was taken, and somebody else was turned away.
+- Atomicity in the end: everything happened, or everything was undone :: You get that, if the undoing works.
++ A real undo. An email cannot be unsent :: So undoing is a *business* action: a refund, an apology, a voucher. Put steps that cannot be undone last.
+::
+
+And all of it must survive crashes. The conductor writes down its progress after each step, repeats steps that may not have finished, and so each step has to be idempotent. An undo must be able to run even if the step it undoes never arrived.
+
+::table
+| two-phase commit | saga
+in between | locked, invisible | visible to all
+a participant is down | everyone waits | the step is retried or undone
+suits | shards of one database | services with their own data
+the difficulty | the coordinator | the undoing
+::
+
+::note heuristic
+Before you build either, ask whether the two things could live in the same database. The best distributed transaction is one that has become local.
+::
+
+::note covise
+A **Saga orchestrator** block runs steps defined in `app/sagas.py`, each with the call that undoes it, stores progress in its database and shows the history. The design review insists on idempotency keys in the participants.
+::
+
+::task saga-runner
+
+::card two-phase-commit
+When does two-phase commit block?
+= When the coordinator dies after everyone voted yes and before anyone hears the decision.
+::
+::card saga
+What does a saga give up compared with one transaction?
+= Isolation: others can see the states in between. And undoing is a new action, not a rollback.
+::
+::card saga
+Where do you put a step that cannot be undone?
+= Last.
+::
+
+=== lesson ids
+title: A name for everything
+strand: 11
+min: 7
+teaches: unique-ids, scatter-gather
+goal: Create ids on many machines, and ask many machines one question.
+---
+On one database, the next number is easy. With a hundred servers creating things at once, asking a single counter for every id gives you a bottleneck and a single point of failure.
+
+::ask unique-ids
+Two servers pick random 128-bit numbers without talking to each other. How worried should you be about duplicates?
+- Very. Random numbers do repeat, and with millions of ids a day it is only a matter of time :: With 128 bits this is not something that happens in practice.
++ Hardly. You would need billions of billions before a collision becomes likely :: A version 4 UUID has 122 random bits. Around 2⁶¹ ids there would be an even chance of one duplicate.
+- Somewhat. You need a table of all the ids used, and must look there each time :: Then you have your counter back.
+::
+
+But random keys have a price. In a B-tree, each new row lands on a different page, so the whole index has to be in memory. Ids that begin with the **time** land next to each other. Twitter's Snowflake made this popular: 41 bits of milliseconds, 10 for the machine, 12 to count within the millisecond. UUID version 7 is the standard's answer in the same spirit.
+
+::num unit="ids per second" tol=0.05 concept=unique-ids
+How many ids can one machine create each second with 12 bits per millisecond?
+= 4096000
+2¹² = 4,096 per millisecond, so about 4.1 million a second, from each of up to 1,024 machines.
+::
+
+::ask unique-ids
+What do time-ordered ids give away?
++ When something was created :: An id in a link tells a competitor how old an account is.
++ With counting numbers, how many you have :: Order 1041 today and order 1093 tomorrow: 52 orders. For the public, use something random.
+- Something about the user who created it :: No.
+::
+
+## One question for everyone
+
+“The ten newest posts, over all shards.” Ask each shard for *its* ten newest, merge, keep ten. That is **scatter and gather**.
+
+::ask scatter-gather
+Now a user wants page 1,000. What does each of the 50 shards have to send?
+- Its ten rows for this page :: The coordinator could not know which rows come before.
++ Its first 10,000 :: Any of them might belong in the result. 50 × 10,000 rows, to show ten. This is why search engines refuse deep pages and why cursors exist.
+- Nothing, if the page is cached :: It must send something.
+::
+
+And you wait for the slowest of 50, as in [the lesson on tails](doc:tail).
+
+::task snowflake
+
+::card unique-ids
+Why put the time at the front of an id?
+= New rows land next to each other in the index, and ids sort by age. It also reveals when something was created.
+::
+::card scatter-gather
+Why is deep paging over many shards expensive?
+= Each shard must send all rows up to that depth, because any could belong in the result.
+::
+
+=== lesson nearby
+title: Who is near me?
+strand: 11
+min: 7
+teaches: spatial-index
+goal: Turn a place into a key.
+---
+Someone calls a car. Fifty thousand drivers report their position every few seconds. You need those within a kilometre.
+
+::ask spatial-index
+You have an index on latitude and another on longitude. Why is that disappointing?
+- An index cannot hold numbers with decimals exactly, and small errors shift the positions :: It can.
++ Each gives you a strip right round the world, and the two must then be intersected :: “Between 59.90 and 59.91 north” includes Oslo, Helsinki's surroundings and half of Alaska. An ordinary index sorts by one thing, and nearness is about two.
+- Drivers move all the time, so the index would never be up to date :: They do. That is the next problem.
+::
+
+Cut the world into **cells** and give each a number. A position becomes a cell, and a cell is an ordinary key. To find who is near, look up the cell and its neighbours, then calculate exact distances for the few you found.
+
+Forget the neighbours, and you miss the car five metres away on the other side of the line. Everybody makes this mistake once.
+
+::table
+grid | shape | known for
+Geohash | rectangles, as text; a longer text is a smaller cell | simple, prefix search in any index
+S2, from Google | squares on a sphere, along a curve | areas of any shape, evenly covered
+H3, from Uber | hexagons | all six neighbours are equally far away
+Quadtree | squares that split where it is crowded | adapting to density
+::
+
+H3 has 16 levels of resolution {h3}. Hexagons suit questions like “how much demand is around here?”, since there are no diagonal neighbours that are further off than the others.
+
+::ask spatial-index
+Fifty thousand drivers, one position every 4 seconds: 12,500 writes a second. Where do you keep the *current* positions?
+- In PostgreSQL, one row for each update, kept for ever :: You are writing a history nobody asks for on this path.
++ In memory, by cell, each with a short expiry :: Only the latest matters. If the store dies, every driver reports again within seconds. Send the history to a log, for those who want it.
+- On the drivers' phones :: Then who do you ask?
+::
+
+::task geohash
+
+::card spatial-index
+You look up drivers in the user's cell. What did you forget?
+= The neighbouring cells. The nearest car may be just across the border.
+::
+::card spatial-index
+Why do cells make “near me” quick?
+= A place becomes an ordinary key. A handful of lookups replaces a search in two dimensions.
+::

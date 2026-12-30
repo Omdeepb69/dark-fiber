@@ -1,0 +1,382 @@
+version	0.1.4	b8e41d0
+block	nginx	Nginx gateway	edge	nginx 1.29		http,ws	gateway	true	Reverse proxy and load balancer. The single public entrypoint that routes, limits and caches traffic.
+cfg	hostPort	integer	8080	1024	65535		Public port	Port on your machine. Open http://localhost:<port> to reach the system.	
+cfg	loadBalancing	enum	least_conn			round_robin,least_conn,ip_hash	Load balancing	round_robin: take turns. least_conn: send to the replica with fewest active requests (best for uneven request cost). ip_hash: pin each client to one replica (sticky sessions).	
+cfg	rateLimitEnabled	boolean	true				Rate limiting	Reject excess requests per client IP with 429 instead of letting them overload the backend.	protection
+cfg	rateLimitRps	integer	100	1	100000		Requests per second	Sustained rate allowed per client IP.	protection
+cfg	rateLimitBurst	integer	200	0	100000		Burst	Extra requests allowed in a short spike before limiting starts.	protection
+cfg	clientMaxBodyMb	integer	10	1	1024		Max request body (MB)	Larger uploads are rejected with 413.	protection
+cfg	cacheEnabled	boolean	false				Response cache	Cache successful GET responses at the edge. Requests served from cache never reach your service.	performance
+cfg	cacheTtlSeconds	integer	30	1	86400		Cache TTL (s)	How long a cached response stays fresh. Longer is faster and more stale.	performance
+cfg	gzip	boolean	true				Gzip compression	Compress text responses. Saves bandwidth at a small CPU cost.	performance
+cfg	keepaliveConnections	integer	32	0	1024		Upstream keepalive	Idle connections kept open to each upstream, so requests skip the TCP handshake.	performance
+cfg	securityHeaders	boolean	true				Security headers	Add X-Content-Type-Options, X-Frame-Options and Referrer-Policy.	protection
+cfg	workerConnections	integer	4096	256	65535		Worker connections	Concurrent connections each nginx worker can hold.	advanced
+cfg	memoryMb	integer	64	32	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	Nginx terminates client connections and forwards requests to healthy replicas. Putting it in front lets you scale, limit, cache and secure every service in one place.
+use	You need one public entrypoint in front of several services
+use	You want rate limiting, TLS, compression or caching without touching application code
+use	You run more than one replica and need load balancing
+avoid	You need per-user auth, quotas or API keys: that is an API gateway (Kong, Envoy) job
+pitfall	Timeouts longer than the client's make nginx keep working on requests the client already abandoned
+pitfall	ip_hash breaks even load when many users share one IP (corporate NAT)
+pitfall	Caching responses that depend on cookies or auth headers can leak one user's data to another
+scaling	One nginx handles tens of thousands of requests per second. It is rarely the bottleneck, but it is a single point of failure: in production run two behind a cloud load balancer.
+block	nextjs	Next.js web app	frontend	TypeScript · Next.js 16 · React 19	http	http	web	false	The website your users open. Pages render on the server, which calls your services over the internal network; the browser only ever talks to the gateway.
+cfg	replicas	integer	2	1	20		Replicas	Identical containers sharing the load. More replicas add capacity and survive single crashes.	
+cfg	memoryMb	integer	256	128	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	A server-rendered frontend fetches data next to your services and sends finished HTML, so users see content without waiting for a second round trip. Mutations go through Server Actions: a form posts to the web app, which calls your API on the server, so the API never has to be public.
+use	People use the system through a browser
+use	Pages need data from your services and should load fast and be indexable
+use	You want the browser to reach one origin (the gateway), with no CORS to configure
+avoid	Only other programs call your system: an API alone is enough
+avoid	The UI is a static page with no data: serve files from the gateway or a CDN
+pitfall	Calling the API from the browser when a server component or Server Action would do: it exposes the API and adds a round trip
+pitfall	Fetching during next build: the API is not running then. Pages that load data must render on request
+pitfall	Forms that send a new request per click: a double-click creates two records unless the request carries an idempotency key
+pitfall	Holding per-user state in server memory: replicas do not share it. Keep it in cookies or a store
+scaling	Server rendering costs CPU per request; add replicas behind the gateway. Cache pages or data that many users share, and keep each page's API calls few and parallel: the page is as slow as its slowest call.
+block	fastapi-service	FastAPI service	compute	Python · FastAPI · Uvicorn	http	http,sql,redis,amqp,kafka,s3,mongo,search,cql,vector,nats	api	false	Stateless HTTP service. Business logic lives in app/, wiring to every dependency is generated in gen/.
+cfg	replicas	integer	2	1	20		Replicas	Identical containers sharing the load. More replicas add capacity and survive single crashes.	
+cfg	processes	integer	1	1	16		Processes per replica	Uvicorn worker processes. Python runs one CPU core per process.	resources
+cfg	memoryMb	integer	256	64	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+cfg	logLevel	enum	INFO			DEBUG,INFO,WARNING,ERROR	Log level		advanced
+cfg	pythonVersion	enum	3.12			3.12,3.13	Python version		advanced
+cfg	idempotencyKeys	boolean	false				Idempotency keys	Honour the Idempotency-Key header on POST and PATCH: a retry with the same key replays the first response instead of doing the work again. The key is saved in the same transaction as your data, so it needs a database connection, and it protects only routes that take the database session and commit: a route that only calls a third party runs again on retry.	
+cfg	auth	enum	none			none,jwt-secret,jwt-jwks	Authentication	Who may call this service. none: anyone. jwt-secret: requests carry a JSON Web Token signed with JWT_SECRET, which your own /login route issues with create_token(). jwt-jwks: tokens come from an identity provider (Keycloak, Auth0, Cognito) and are checked against its public keys. Routes opt in with a user: CurrentUser parameter.	
+cfg	jwksUrl	string					JWKS URL	jwt-jwks only: where the identity provider publishes its public keys, for example https://auth.example.com/realms/shop/protocol/openid-connect/certs.	security
+cfg	issuer	string					Issuer	Reject tokens whose iss claim differs. Empty: not checked. Set it with jwt-jwks.	security
+cfg	audience	string					Audience	Reject tokens whose aud claim does not include this. Empty: not checked.	security
+cfg	rolesClaim	string	roles				Roles claim	Where the token lists the user's roles. Keycloak: realm_access.roles.	security
+cfg	tokenMinutes	integer	60	1	43200		Token lifetime (min)	jwt-secret only: how long tokens from create_token() stay valid. Shorter limits the damage of a stolen token.	security
+cfg	apiDocs	boolean	true				API docs	Serve interactive docs at /docs and the schema at /openapi.json. Turn off when strangers can reach the system: they list every route.	security
+learn	A stateless service keeps nothing in memory between requests: state lives in databases, caches and queues. That is what lets you add replicas freely and lose any one of them safely.
+use	Request/response APIs
+use	Anything a user waits on that finishes in well under a second
+avoid	Work that takes seconds or longer: publish it to a queue and let a worker do it
+pitfall	Calling another service without a timeout: one slow dependency then holds every worker hostage
+pitfall	Storing sessions or caches in process memory: they vanish on restart and differ between replicas
+pitfall	Blocking calls (requests, time.sleep) inside async handlers stall the whole event loop
+pitfall	A JWT is signed, not encrypted: anyone holding one can read its claims, so never put secrets in them, and send tokens only over HTTPS outside your laptop
+pitfall	Long-lived tokens cannot be taken back: keep lifetimes short (minutes to an hour) and let clients log in again
+pitfall	Turning authentication on protects only routes that ask for user: CurrentUser; Covise warns about write routes that do not
+scaling	Scale out with replicas. Throughput ≈ replicas × processes × (1 / average request time) for CPU-bound work.
+block	websocket-service	WebSocket service	compute	Python · FastAPI · WebSockets	ws	http,sql,redis,mongo,search,cql,vector	realtime	false	Holds long-lived WebSocket connections and pushes messages to them. With Redis, a message sent on any replica reaches every socket.
+cfg	replicas	integer	2	1	20		Replicas	Identical containers sharing the load. More replicas add capacity and survive single crashes.	
+cfg	memoryMb	integer	256	64	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+cfg	logLevel	enum	INFO			DEBUG,INFO,WARNING,ERROR	Log level		advanced
+cfg	pythonVersion	enum	3.12			3.12,3.13	Python version		advanced
+learn	A WebSocket stays open, so the server can push to the client the moment something happens: chat, notifications, live dashboards, multiplayer. Each socket lives in one process on one replica, so a message published on replica A must be relayed to the sockets held by replica B: here through Redis pub/sub.
+use	The server must push updates as they happen
+use	Many small messages both ways, where a request per message would cost too much
+avoid	The client only needs updates every few seconds: polling or Server-Sent Events are simpler
+avoid	Request/response work: plain HTTP is easier to cache, retry and load balance
+pitfall	Broadcasting only to the sockets in this process: users on other replicas never see the message
+pitfall	No heartbeat: proxies and load balancers close idle connections silently
+pitfall	Clients must reconnect with backoff: a deploy closes every socket at once, and they all come back together
+pitfall	Connections are state: a replica that restarts drops all its users, so scale-in and deploys need draining
+scaling	Scale out with replicas and a pub/sub backbone (Redis, NATS). Capacity is bounded by open sockets (memory, file descriptors) and by fan-out: one message to a room of N users is N sends.
+block	saga	Saga orchestrator	compute	Python · FastAPI · Postgres state	http	http,sql	saga	false	Runs a business transaction that spans several services as steps, each with an undo. If a step fails for good, the completed steps are undone in reverse. Steps are defined in app/sagas.py; the engine is generated.
+cfg	replicas	integer	2	1	20		Replicas	Identical containers sharing the load. More replicas add capacity and survive single crashes.	
+cfg	maxAttempts	integer	4	1	20		Attempts per step	Tries for a step that fails in a way worth retrying (timeout, 5xx, 429, busy). After the last one the saga compensates. A refusal (other 4xx) compensates at once.	
+cfg	stepTimeoutSeconds	integer	30	1	600		Step timeout (s)	Longest a step may run. A replica that dies mid-step holds the saga this long plus 15 s, then another replica runs the step again with the same idempotency key.	advanced
+cfg	concurrency	integer	8	1	100		Sagas in flight per replica	Steps one replica runs at the same time.	resources
+cfg	memoryMb	integer	256	64	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+cfg	logLevel	enum	INFO			DEBUG,INFO,WARNING,ERROR	Log level		advanced
+cfg	pythonVersion	enum	3.12			3.12,3.13	Python version		advanced
+learn	A database transaction cannot span services. A saga replaces it with a sequence of local steps, each committed on its own, and a compensating step for each that can undo it. The orchestrator keeps the saga's state in its own database, so a crash anywhere resumes instead of leaving the work half done.
+use	One business action changes data owned by several services (order, payment, stock)
+use	Each step can be undone by a business action: cancel, refund, release
+use	The caller can wait for the outcome asynchronously (202, then poll or get notified)
+avoid	All the data lives in one database: use one transaction
+avoid	A step cannot be undone and cannot be put last: a saga cannot take back an email already sent
+pitfall	Steps that are not idempotent: after a crash or timeout the step runs again. Participants must honour the Idempotency-Key the saga sends
+pitfall	Undo is not rollback: between a step and its compensation other requests can see the intermediate state, and events already published stay published: undoing a create publishes item.deleted after item.created
+pitfall	Putting an irreversible step (charging a card at a provider, sending email) anywhere but last
+pitfall	Starting a saga from a service's request handler after its own commit is a dual write: if the service dies in between, the saga never starts. Start it first and pass it everything, or start it from an outbox message
+pitfall	Compensations that fail: retry them, and when they keep failing alert a person. The saga then stops in failed
+scaling	Replicas share the sagas through the database: each claims one with a lease (FOR UPDATE SKIP LOCKED), so adding replicas adds throughput. The orchestrator's database writes a few rows per step; the participants usually set the limit.
+block	read-model	Read model (CQRS)	compute	Python · FastAPI · Kafka consumer · Postgres	http	sql,kafka	catalog	false	The query side of CQRS: builds its own tables from the events on a Kafka topic and serves reads from them. Each event is applied exactly once, and the tables can be rebuilt from the topic. Projections live in app/projection.py; the consumer is generated.
+cfg	replicas	integer	2	1	20		Replicas	Identical containers sharing the load. More replicas add capacity and survive single crashes.	
+cfg	memoryMb	integer	256	64	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+cfg	logLevel	enum	INFO			DEBUG,INFO,WARNING,ERROR	Log level		advanced
+cfg	pythonVersion	enum	3.12			3.12,3.13	Python version		advanced
+learn	CQRS splits writes (commands) from reads (queries). The write side keeps its own model and publishes an event for every change; a read model applies those events to tables shaped for the questions readers ask. Reads never touch the write database, and each side scales and changes on its own.
+use	Reads need a shape the write model makes slow: joins across services, counts, search, dashboards
+use	Reads far outnumber writes and must scale on their own
+use	You want to add a new view of past data later: rebuild it from the event log
+avoid	One service and one database answer every query fast enough: a second model is pure cost
+avoid	Readers must see their own write immediately and cannot wait or poll
+pitfall	Eventual consistency: a read just after a write can miss it. Show the read model's lag, or poll until it catches up
+pitfall	Events published with a dual write can be lost, and the read model then disagrees with the writer for good. Publish through the outbox
+pitfall	Applying an event twice corrupts counters and sums. The generated consumer stores the topic offset in the same transaction as your update, so each event counts once
+pitfall	A rebuild replays only what the topic still holds: events older than its retention are gone. Keep retention longer than the history the read model needs
+pitfall	An event that cannot be applied is retried until it can: the replica holding its partition stops applying events, and the lag grows until you fix the projection
+scaling	Kafka splits the topic's partitions between replicas, so replicas beyond the partition count only serve queries. Reads scale with replicas and the read database; writes to it follow the event rate.
+block	worker	Background worker	compute	Python · asyncio		http,sql,redis,amqp,kafka,s3,mongo,search,cql,vector,nats	worker	false	Consumes queues and topics and runs slow or deferred work outside the request path.
+cfg	replicas	integer	1	1	20		Replicas	Identical containers sharing the load. More replicas add capacity and survive single crashes.	
+cfg	memoryMb	integer	256	64	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+cfg	logLevel	enum	INFO			DEBUG,INFO,WARNING,ERROR	Log level		advanced
+cfg	pythonVersion	enum	3.12			3.12,3.13	Python version		advanced
+learn	Workers decouple accepting work from doing it. The API answers quickly with 202 Accepted while workers drain the queue at their own pace.
+use	Emails, image processing, reports, webhooks, anything slow or retryable
+use	Smoothing traffic spikes
+avoid	The user needs the result in the same response
+pitfall	Delivery is at-least-once: handlers must be idempotent because the same message can arrive twice
+pitfall	Retrying forever on a poison message blocks the queue: cap retries and dead-letter
+pitfall	Queue depth growing steadily means consumers are slower than producers: add replicas
+scaling	Add replicas to drain faster. For Kafka, parallelism is capped by partition count; for RabbitMQ by prefetch and replicas.
+block	postgres	PostgreSQL	database	PostgreSQL	sql		db	false	Relational database with transactions, constraints and indexes. The default choice for business data.
+cfg	version	enum	17			16,17	Version		
+cfg	database	string	app				Database name		
+cfg	user	string	app				User		
+cfg	password	string	app-dev-password				Password	Local development only. Deployments read it from a secrets manager.	advanced
+cfg	maxConnections	integer	100	10	5000		max_connections	Each connection is a server process using several MB. More is not free.	
+cfg	sharedBuffersMb	integer	128	16	8192		shared_buffers (MB)	Postgres's own page cache. Typically 25% of the machine's memory.	advanced
+cfg	memoryMb	integer	512	64	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	Postgres gives you ACID transactions: a group of writes either all happens or none does, and concurrent users see consistent data.
+use	Data with relationships and constraints
+use	You need transactions across rows or tables
+use	You are not sure yet: it is the safe default
+avoid	Write volume beyond one primary's capacity (shard, or pick Cassandra)
+avoid	Blob storage: put files in S3 and the key in Postgres
+pitfall	Connection exhaustion: replicas × processes × pool size adds up fast. Use PgBouncer at scale
+pitfall	Missing indexes turn simple queries into full table scans as data grows
+pitfall	Long transactions hold locks and block vacuum
+scaling	Scale reads with replicas, writes vertically first, then by partitioning or sharding. One well-tuned primary handles thousands of transactions per second.
+block	mysql	MySQL	database	MySQL 8.4	sql		db	false	Relational database with transactions and indexes, the other common choice for business data.
+cfg	database	string	app				Database name		
+cfg	user	string	app				User		
+cfg	password	string	app-dev-password				Password	Local development only. Deployments read it from a secrets manager.	advanced
+cfg	maxConnections	integer	151	10	10000		max_connections	MySQL runs a thread per connection: cheaper than a Postgres process, still not free.	
+cfg	bufferPoolMb	integer	128	16	16384		InnoDB buffer pool (MB)	innodb_buffer_pool_size: MySQL's page cache. Typically 50-75% of a dedicated machine's memory.	advanced
+cfg	memoryMb	integer	768	256	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	MySQL with InnoDB gives transactions, row locks and a clustered primary key: rows are stored in key order, so lookups and range scans by primary key are fast. Each service gets its own database (MySQL's word for a schema).
+use	Your team or platform already runs MySQL
+use	Read-heavy web workloads with simple queries
+use	You want mature replication and managed offerings everywhere
+avoid	You need Postgres features: JSONB indexes, rich types, ON CONFLICT, SKIP LOCKED queues (Covise's outbox, sagas, read models and idempotency keys use them)
+avoid	Complex analytical queries: its planner is simpler than Postgres's
+pitfall	The default isolation is REPEATABLE READ with gap locks: concurrent inserts into a range can deadlock. Retry deadlocked transactions
+pitfall	A random UUID primary key scatters inserts across the clustered index and slows writes; prefer an increasing key
+pitfall	utf8 means 3-byte UTF-8 in MySQL: use utf8mb4 (the 8.x default) for emoji and all of Unicode
+scaling	Scale reads with replicas, writes vertically, then by sharding (Vitess). One well-tuned primary handles thousands of transactions per second.
+block	mongodb	MongoDB	database	MongoDB 8.0	mongo		docs	false	Document database: each record is a JSON-like document, and documents in a collection need not share a shape.
+cfg	user	string	app				User		
+cfg	password	string	app-dev-password				Password	Local development only. Deployments read it from a secrets manager.	advanced
+cfg	cacheSizeGb	number	0.25	0.25	64		WiredTiger cache (GB)	MongoDB's page cache. By default it takes half the machine's memory; capped here for a laptop.	advanced
+cfg	memoryMb	integer	768	256	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	MongoDB stores documents: nested objects and arrays read and written as one unit, so data that is used together lives together. There is no fixed schema and no joins across collections; each service gets its own database here.
+use	Records whose shape varies or changes often: catalogs, content, settings, events
+use	Data read and written as one nested object (an order with its lines)
+use	Horizontal scaling by sharding a collection on a key
+avoid	Data with many relationships queried from different directions: you would rebuild joins in code
+avoid	Transactions across many documents are the normal case: they work, but cost more than in a relational database
+pitfall	No schema still means a schema: in your code. Validate documents, or one bad write breaks every reader
+pitfall	Unbounded arrays in one document (every comment inside the post) grow past the 16 MB limit and slow every read
+pitfall	A query without an index scans the whole collection: create indexes for the fields you filter and sort on
+scaling	A replica set for availability and read scaling; sharding by a key for write scaling and data larger than one machine.
+block	elasticsearch	Elasticsearch	database	Elasticsearch 9.6	search		search	false	Full-text search engine: finds documents by the words in them, ranked by relevance, typos included.
+cfg	heapMb	integer	512	256	31744		JVM heap (MB)	Elasticsearch's Java heap. Keep it at most half the memory limit: the rest is the file cache Lucene reads through.	resources
+cfg	memoryMb	integer	1024	512	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	Elasticsearch keeps an inverted index: for every word, the documents that contain it. That makes "which documents mention mango, roughly" fast, with relevance ranking, typo tolerance, highlighting and facets. It is a search index, not a source of truth: keep the real record elsewhere and copy it in. Each service names its own indices, by convention starting with its id.
+use	Search boxes: full text, relevance, typos, prefixes, synonyms
+use	Filtering and counting over many fields at once (facets)
+use	Log and event exploration over recent data
+avoid	The only copy of your data: an index is rebuilt from the source, not backed up as one
+avoid	Transactions, or reads that must see a write immediately: a write is searchable after the next refresh (1s by default)
+avoid	Exact lookups by id: a database or cache does that for less
+pitfall	Dual writes: saving to the database and to the index in one request leaves them out of step when either fails. Feed the index from events (an outbox) so it can catch up
+pitfall	Mappings are fixed once set: change a field's type and you reindex into a new index, then switch an alias
+pitfall	Deep pagination (from: 100000) is slow: use search_after
+pitfall	Security and the disk watermarks are off here for a laptop. A real cluster needs both, and refuses writes when its disk is 95% full
+scaling	Indices are split into shards spread over nodes; replicas of each shard add read capacity and survive a lost node. One node here, so replicas have nowhere to go and the cluster reports yellow: that is expected.
+block	cassandra	Cassandra	database	Apache Cassandra 5.0	cql		events	false	Wide-column database built for heavy writes: rows are spread over nodes by partition key and kept sorted within each partition.
+cfg	heapMb	integer	512	256	16384		JVM heap (MB)	Cassandra's Java heap (MAX_HEAP_SIZE). Its default takes a quarter of the machine's memory; capped here for a laptop.	resources
+cfg	memoryMb	integer	1536	768	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	Cassandra writes by appending to a log and a memory table, so writes stay fast at any volume. Each row lives in one partition, chosen by hashing the partition key, and rows in a partition are sorted by the clustering key. You design a table for each query: the question decides the key. Each service gets its own keyspace here.
+use	A firehose of small writes: events, measurements, positions, strokes, messages
+use	Reads that fetch one partition in order: a user's timeline, a sensor's last hour
+use	Many nodes, no single primary: any node takes writes, so one lost node does not stop them
+avoid	Ad hoc queries, joins or filtering on columns outside the key: each new question needs a new table
+avoid	Read-modify-write and uniqueness checks: lightweight transactions exist, but cost several round trips
+avoid	Small data: a single PostgreSQL does more for less
+pitfall	A hot partition: one key that takes most writes (today's date, one celebrity) puts them all on the same nodes
+pitfall	Unbounded partitions: bucket by time (sensor, day) so a partition stays under about 100 MB
+pitfall	Deletes write tombstones, and reading through many of them is slow: prefer TTLs and time buckets
+pitfall	Consistency is chosen per query: with replication 3, writing and reading at QUORUM sees the latest write; ONE may not
+scaling	Add nodes and data moves to them by token range. Replication factor (3 in production) sets how many nodes hold each row, and the consistency level how many must answer. One node here, replication 1.
+block	qdrant	Qdrant	database	Qdrant 1.21	vector		vectors	false	Vector database: finds the stored points nearest to a query vector, for search by meaning and similarity.
+cfg	memoryMb	integer	512	128	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	Qdrant stores points: a vector (a list of numbers from an embedding model) with a JSON payload. A query vector returns the nearest points by cosine, dot or euclidean distance, through an HNSW graph that skips most of the comparisons, optionally filtered by payload. The vectors come from your code: a model turns text, images or drawings into them. Each service names its own collections, by convention starting with its id.
+use	Search by meaning: similar texts, images, drawings, songs
+use	Retrieval for an LLM (RAG): the passages closest to a question
+use	Recommendations and deduplication: what is near this item
+avoid	Exact matches and keyword search: a database or a search engine is cheaper and exact
+avoid	A few thousand vectors: a brute-force scan in PostgreSQL (pgvector) or in memory is enough
+pitfall	Vectors from different models, or model versions, are not comparable: re-embed everything when the model changes
+pitfall	Nearest-neighbour search is approximate: HNSW trades a little recall for speed, tuned by ef and m
+pitfall	The vector size and distance are fixed when a collection is created
+pitfall	No API key here: like Redis, it is reachable only inside the stack. Set one before exposing it
+scaling	Collections are split into shards across nodes, with replicas. Memory is the usual limit: vectors and the HNSW graph sit in RAM unless stored on disk (on_disk).
+block	postgres-replica	PostgreSQL read replica	database	PostgreSQL streaming replication	sql	sql	replica	false	A read-only copy of a PostgreSQL database, kept up to date by streaming its changes. Spreads reads; every read may be slightly stale.
+cfg	delaySeconds	integer	0	0	3600		Replication delay (s)	recovery_min_apply_delay: apply changes this long after the primary made them. 0 is as fast as possible (usually milliseconds). Raise it to see stale reads happen.	
+cfg	memoryMb	integer	512	64	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	The primary streams every change (its write-ahead log) to the replica, which replays it. Reads can go to the replica, so the primary keeps its capacity for writes. Replication is asynchronous: a replica is usually milliseconds behind, and seconds or more under load.
+use	Reads far outnumber writes and the primary is busy
+use	Reports, exports and dashboards that should not slow down the application
+use	Reads that can be a moment out of date: listings, search, statistics
+avoid	Read-your-own-writes: a user who just saved something and reads it back may not see it (read that from the primary)
+avoid	The primary is not busy yet: one more database to run and monitor
+avoid	Write-heavy load: every write is replayed on every replica, so replicas do not help writes
+pitfall	Replication lag: a read right after a write may not see it. Route reads that must be fresh to the primary
+pitfall	Long queries on a replica can be cancelled when replay needs the rows they read (or, with hot_standby_feedback, they bloat the primary)
+pitfall	A replica is not a backup: a mistaken DELETE replicates in milliseconds
+scaling	Add replicas for more read capacity; writes still go to one primary. Each replica replays every write, so its own capacity for reads is what is left after replay.
+block	pgbouncer	PgBouncer	database	PgBouncer 1.24	sql	sql	pooler	false	Connection pooler in front of PostgreSQL: many client connections share a few database connections.
+cfg	poolMode	enum	transaction			transaction,session	Pool mode	transaction: a database connection is lent for one transaction, then returned (the point of a pooler). session: lent until the client disconnects, which only caps connections and supports session state such as LISTEN, advisory locks and SET.	
+cfg	poolSize	integer	20	1	500		Database connections	default_pool_size: connections PgBouncer opens to the database, shared by every client. This is what counts against max_connections.	
+cfg	maxClientConnections	integer	1000	10	100000		Max client connections	max_client_conn: client connections PgBouncer accepts. Clients are cheap here: a few KB each, not a database process.	
+cfg	memoryMb	integer	64	64	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	Every Postgres connection is a server process using several MB, so a database allows a few hundred at most. PgBouncer accepts thousands of client connections and runs them over a small pool of real ones: in transaction mode a database connection is busy only while a transaction runs.
+use	replicas × processes × pool size is more than the database allows
+use	Many short transactions from many processes or serverless functions
+use	You keep raising max_connections and the database slows down
+avoid	One or two services with small pools: it is one more moving part
+avoid	Code that relies on session state across transactions (SET, LISTEN/NOTIFY, session advisory locks, temporary tables) in transaction mode
+pitfall	Transaction mode changes what a session is: SET and advisory locks leak to whoever gets the connection next. Use SET LOCAL and transaction-level locks
+pitfall	Its pool is the real limit: clients past it wait in PgBouncer's queue, which shows as slow queries, not as errors
+pitfall	It is a single process on one core: at very high rates run several behind a load balancer
+scaling	One PgBouncer handles tens of thousands of transactions per second on one core. Size its pool for the database (roughly cores × 2 to 4), not for the clients.
+block	redis	Redis	cache	Redis 7.4	redis		cache	false	In-memory data store for caching, sessions, counters, rate limits and locks.
+cfg	maxMemoryMb	integer	128	16	16384		maxmemory (MB)	When full, Redis evicts keys according to the eviction policy.	
+cfg	evictionPolicy	enum	allkeys-lru			allkeys-lru,allkeys-lfu,volatile-lru,volatile-ttl,noeviction	Eviction policy	allkeys-lru: drop least recently used keys (pure cache). volatile-*: only drop keys with a TTL. noeviction: reject writes when full (use when Redis holds data you cannot lose).	
+cfg	persistence	enum	none			none,rdb,aof	Persistence	none: pure cache, empty after restart. rdb: periodic snapshots. aof: log every write (safest, slowest).	
+cfg	memoryMb	integer	192	64	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	Redis keeps data in RAM, so reads take microseconds. As a cache it absorbs read traffic that would otherwise hit your database.
+use	Caching expensive reads (cache-aside)
+use	Sessions, counters, rate limiting, leaderboards
+use	Short-lived distributed locks
+avoid	It would be your only copy of important data
+avoid	Data larger than memory
+pitfall	Every cached key needs a TTL or an invalidation path, otherwise users see stale data forever
+pitfall	Cache stampede: a hot key expires and thousands of requests hit the database at once
+pitfall	Big keys (huge lists or hashes) block the single-threaded server
+scaling	One instance serves roughly 100k operations per second. Beyond that, Redis Cluster shards keys across nodes.
+block	rabbitmq	RabbitMQ	messaging	RabbitMQ 4.1	amqp		mq	false	Message broker with queues. Each message goes to one consumer and is deleted when acknowledged.
+cfg	managementUi	boolean	true				Management UI	Web dashboard showing queues, rates and consumers.	
+cfg	managementHostPort	integer	15672	1024	65535		Management UI port	Open http://localhost:<port> and sign in with the user and password below.	
+cfg	user	string	app				User		advanced
+cfg	password	string	app-dev-password				Password	Local development only. The built-in guest user only works from inside the broker container.	advanced
+cfg	memoryMb	integer	512	256	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	RabbitMQ is a smart broker: it routes, tracks and redelivers messages. Consumers acknowledge each message, and unacknowledged messages are redelivered.
+use	Task queues: one message, one worker
+use	Per-message retries, priorities, delays and dead-lettering
+use	Moderate throughput (thousands to tens of thousands per second)
+avoid	You need to replay history or let many independent consumers read the same stream: use Kafka
+pitfall	Queues are not databases: very long queues consume broker memory and slow everything down
+pitfall	Without a dead-letter queue, a poison message is retried forever
+pitfall	Auto-ack loses messages when a worker crashes mid-task
+scaling	Scale consumers horizontally. A single queue lives on one node, so very hot queues should be split.
+block	nats	NATS	messaging	NATS 2.11 · JetStream	nats		bus	false	Lightweight messaging on subjects. JetStream keeps messages in streams, so each consuming block gets every one, at least once.
+cfg	maxAgeHours	number	24	1	8760		Retention (hours)	How long a stream keeps messages, read or not. A consumer that is down longer than this loses what it missed.	
+cfg	maxMbPerStream	integer	256	16	100000		Max MB per stream	When a stream is full, its oldest messages are dropped.	advanced
+cfg	memoryMb	integer	256	128	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	NATS routes messages by subject (orders.created), with almost no setup. Core NATS is fire-and-forget: a message nobody is listening for is gone. JetStream adds streams that store messages, and durable consumers that track what each reader has acknowledged, which is what makes retries and catching up after a crash possible.
+use	Lightweight messaging between services, with little to operate
+use	Fan-out: several kinds of consumer each need every message
+use	Request/reply and edge or IoT messaging, where NATS is small and fast
+avoid	Long-term event history replayed by many consumers at very high volume: Kafka's partitioned log is built for that
+avoid	Complex routing rules and per-message priorities: RabbitMQ has them built in
+pitfall	Core NATS without JetStream drops messages when no subscriber is connected
+pitfall	Delivery is at-least-once: a handler that fails after its side effect runs again, so make it idempotent
+pitfall	Retention is by age and size: a consumer down longer than the retention silently misses messages
+scaling	Add replicas to a consuming block: they share its durable consumer. Run a NATS cluster with stream replicas for availability; split hot subjects across streams.
+block	kafka	Apache Kafka	messaging	Apache Kafka 3.9 (KRaft)	kafka		events	false	Distributed append-only log. Records stay for the retention period and any number of consumer groups can read them.
+cfg	retentionHours	integer	168	1	8760		Retention (hours)	Records are kept this long whether or not anyone read them, so consumers can replay.	
+cfg	memoryMb	integer	768	512	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	Kafka is a dumb broker with smart consumers: it only appends to a log. Each consumer group tracks its own offset, so many systems can independently read the same events.
+use	Event streams many services react to
+use	High throughput (hundreds of thousands of records per second)
+use	Replaying history to rebuild state or backfill a new service
+avoid	Per-message routing, priorities or delays
+avoid	Low volume task queues where RabbitMQ is simpler
+pitfall	Ordering holds only within a partition: pick the key so related events share one
+pitfall	Consumer parallelism cannot exceed the partition count
+pitfall	Committing offsets before processing loses data on crash; committing after means duplicates are possible
+scaling	Add partitions and brokers. Throughput scales nearly linearly with partitions.
+block	object-storage	S3 object storage	storage	S3 API · SeaweedFS locally	s3		files	false	Durable storage for files and blobs, addressed by bucket and key.
+cfg	accessKey	string	covise				Access key		advanced
+cfg	secretKey	string	covise-dev-secret				Secret key		advanced
+cfg	memoryMb	integer	256	128	16384		Memory limit (MB)	Hard container limit. Exceeding it gets the process killed (OOM).	resources
+learn	Object storage holds large immutable blobs cheaply and durably. Keep files here and store only their keys in your database.
+use	User uploads, images, videos, exports, backups
+use	Data lake files
+avoid	Small records you query or update often: use a database
+pitfall	Proxying large uploads through your API ties up workers: hand out presigned URLs instead
+pitfall	Listing large buckets is slow: design keys so you never need to list
+scaling	Effectively unlimited. Amazon S3 handles thousands of requests per second per key prefix.
+block	external-api	External API	external	Any HTTPS API · mocked locally	http		external	false	A service you do not run: OpenAI, Stripe, a partner API. Runs as a local mock until you switch it to the real endpoint.
+cfg	mode	enum	mock			mock,real	Mode	mock: a local stand-in that answers like a JSON API (and like OpenAI chat completions), so the system runs offline and for free. real: call the provider itself, at the base URL you set.	
+cfg	baseUrl	string	https://api.example.com				Base URL	Used in real mode, for example https://api.openai.com/v1.	
+cfg	apiKeyEnv	string	EXTERNAL_API_KEY				API key variable	Name of the environment variable holding the key. Put KEY=value in a .env file next to system.yaml (already git-ignored). The key itself is never written into system.yaml or the generated files.	
+cfg	authScheme	enum	bearer			bearer,header,none	Authentication	bearer: Authorization: Bearer <key>. header: the key in a custom header.	
+cfg	authHeader	string	X-API-Key				Header name	Used when authentication is header.	advanced
+cfg	mockLatencyMs	integer	300	0	30000		Mock latency (ms)	Typical response time of the mock, varied by ±50%. Real AI APIs take seconds.	mock
+cfg	mockFailurePercent	integer	0	0	100		Mock failure rate (%)	Share of calls the mock answers with 503. Raise it to see how your system copes with a flaky provider.	mock
+cfg	mockRateLimitRps	integer	0	0	10000		Mock rate limit (req/s)	Above this the mock answers 429 Too Many Requests, like real providers do. 0 means no limit.	mock
+learn	Every third-party call is a dependency you cannot fix, scale or restart. Its latency becomes your latency and its outages become your outages, unless you design for them.
+use	The capability is not your product: payments, email, AI models, maps
+use	Building it yourself would cost more than the vendor and the risk
+avoid	It sits on your hottest path and a few hundred milliseconds matter: cache results or move the call to a worker
+pitfall	No timeout: one slow provider ties up every request handler until your whole service stalls
+pitfall	Retrying non-idempotent calls (charges, emails) can do them twice: send an idempotency key if the provider supports one
+pitfall	Passing their errors straight through: turn 429 into 503 with Retry-After and timeouts into 504, so your clients can react
+pitfall	Calling them inside a user request when the user does not need the answer right away: queue it
+pitfall	Committing the API key: keep it in .env or a secret manager
+scaling	You do not scale it; you protect yourself from it. Limit concurrency and rate to stay under your quota, cache answers, and add a circuit breaker so a dead provider fails fast instead of piling up waiting requests.
+proto	http	HTTP	sync	Synchronous request/response. The caller waits, so latency and failures propagate upstream.
+cfg	path	string	/				Route prefix	Requests under this prefix are proxied to the target (gateway edges only).	
+cfg	stripPrefix	boolean	false				Strip prefix	Remove the prefix before forwarding, so /api/items reaches the target as /items.	
+cfg	timeoutMs	integer	5000	100	120000		Timeout (ms)	Give up after this long. Without a timeout one slow dependency can exhaust every worker.	
+cfg	retries	integer	2	0	5		Connect retries	Retries on connection failure only. Retrying non-idempotent requests can duplicate side effects.	
+cfg	circuitBreaker	boolean	false				Circuit breaker	After repeated failures (errors, timeouts, 5xx, 429), stop calling for a while: calls fail at once with CircuitOpen, so a dead dependency costs no waiting and gets room to recover. Then one trial call decides whether to resume. The generated route answers 503 with Retry-After; routes written before this option report it as 502 unreachable, and in a worker it is retried like any failure. Each process (every replica, and every Uvicorn process in it) keeps its own breaker, so a few more failures get through before all of them stop.	
+cfg	failureThreshold	integer	5	1	100		Failures to open	Consecutive failed calls that open the circuit.	advanced
+cfg	openSeconds	number	10	1	600		Open for (s)	How long calls are refused before one trial call is let through.	advanced
+proto	sql	SQL	data	Relational queries over a pooled connection. Pool size bounds concurrency.
+cfg	poolSize	integer	5	1	100		Pool size	Connections per process. Total = pool size × processes × replicas, and it must stay under max_connections.	
+cfg	migrations	boolean	true				Run migrations	Run Alembic migrations as a one-shot job before the service starts.	
+proto	redis	Redis	data	In-memory key/value commands. Sub-millisecond, but data is bounded by memory.
+cfg	keyPrefix	string					Key prefix	Namespace keys so services sharing one Redis cannot collide.	
+proto	amqp	AMQP	async	Message queue. The broker pushes each message to one consumer and deletes it on ack.
+cfg	mode	enum	publish			publish,consume	Mode	Publish sends messages to the queue; consume receives them.	
+cfg	queue	string	tasks				Queue	Durable queue name. A dead-letter queue <name>.dlq is created alongside it.	
+cfg	delivery	enum	direct			direct,outbox	Delivery	direct: send now. If the process dies between your database commit and the send, the message is lost. outbox: write the message into your database in the same transaction as your data; a relay sends it after the commit. Never lost, may arrive twice, so consumers must be idempotent. Needs a database connection. Switching it changes publish_<queue>/send_<topic>: outbox ones take your session, so update the calls in app/. With Kafka and several replicas, records with the same key can arrive out of order.	
+cfg	prefetch	integer	10	1	1000		Prefetch	Unacknowledged messages a consumer may hold. Higher means more throughput and more redelivery on crash.	advanced
+cfg	maxRetries	integer	3	0	20		Max retries	Failed messages are retried with backoff, then dead-lettered.	advanced
+proto	kafka	Kafka	async	Append-only partitioned log. Consumers track offsets and can replay history.
+cfg	mode	enum	publish			publish,consume	Mode	Publish appends records to the topic; consume reads them as part of a consumer group.	
+cfg	topic	string	events				Topic		
+cfg	delivery	enum	direct			direct,outbox	Delivery	direct: send now. If the process dies between your database commit and the send, the message is lost. outbox: write the message into your database in the same transaction as your data; a relay sends it after the commit. Never lost, may arrive twice, so consumers must be idempotent. Needs a database connection. Switching it changes publish_<queue>/send_<topic>: outbox ones take your session, so update the calls in app/. With Kafka and several replicas, records with the same key can arrive out of order.	
+cfg	partitions	integer	3	1	64		Partitions	Upper bound on consumer parallelism within one group. Ordering holds only within a partition.	advanced
+cfg	maxRetries	integer	3	0	20		Max retries	Attempts before a record is sent to the dead-letter topic <topic>.dlt.	advanced
+proto	nats	NATS	async	Messages on a subject, kept in a JetStream stream. Each consuming block gets every message once, shared among its replicas.
+cfg	mode	enum	publish			publish,consume	Mode	Publish sends messages to the subject; consume receives them through this block's durable consumer.	
+cfg	subject	string	jobs				Subject	Dots separate tokens (orders.created). A JetStream stream keeps the subject's messages; failed ones go to <subject>.dlq.	
+cfg	prefetch	integer	10	1	1000		Max ack pending	Messages a consumer may hold unacknowledged, across its replicas. Higher means more throughput and more redelivery on crash.	advanced
+cfg	maxRetries	integer	3	0	20		Max retries	Failed messages are redelivered with backoff, then dead-lettered.	advanced
+proto	ws	WebSocket	sync	A long-lived two-way connection, opened by an HTTP upgrade. Either side can send at any time; the server pushes without being asked.
+cfg	path	string	/ws				Route prefix	WebSocket upgrades (and plain requests) under this prefix are proxied to the target.	
+cfg	idleTimeoutSeconds	integer	3600	10	86400		Idle timeout (s)	The gateway closes a connection when nothing crosses it for this long. The server pings every 20s, so open sockets stay up.	
+proto	mongo	MongoDB	data	Document queries over a pooled connection. Each document is one JSON-like record; no joins, no schema migrations.
+cfg	poolSize	integer	20	1	500		Max pool size	Connections per process (maxPoolSize). Total = pool size × processes × replicas.	
+proto	search	Search	data	Elasticsearch requests over HTTP: index documents, then query them by text with relevance ranking. Writes become searchable after a refresh.
+cfg	connections	integer	10	1	500		Connections per process	HTTP connections kept open to each Elasticsearch node (connections_per_node). Total = connections × processes × replicas.	
+cfg	timeoutSeconds	number	10	0.1	120		Request timeout (s)	How long one request may take before the client gives up and raises.	advanced
+proto	cql	CQL	data	Cassandra queries over a pooled connection, routed to the nodes that own each partition. Each query names how many replicas must answer (its consistency level).
+cfg	consistency	enum	LOCAL_QUORUM			ONE,LOCAL_ONE,QUORUM,LOCAL_QUORUM,ALL	Consistency level	How many replicas must answer each query. QUORUM for both reads and writes sees the latest write; ONE is faster but may read stale data. With one node, every level is one replica.	
+cfg	timeoutSeconds	number	10	0.1	120		Request timeout (s)	How long one request may take before the client gives up and raises.	advanced
+proto	vector	Vector	data	Qdrant requests over HTTP: store vectors with payloads, and ask for the points nearest a query vector.
+cfg	timeoutSeconds	number	10	0.1	120		Request timeout (s)	How long one request may take before the client gives up and raises.	advanced
+proto	s3	S3	data	Object storage over HTTP. Cheap and durable, higher latency than a database.
+cfg	bucket	string	uploads				Bucket		

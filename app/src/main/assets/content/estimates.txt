@@ -1,0 +1,250 @@
+=== estimate rps-from-users
+title: Requests a second, from people a day
+level: 1
+q: $users million people use an app each day. Each opens it $opens times and causes $req requests each time. How many requests a second on average?
+$users: 1, 2, 5, 10, 20
+$opens: 4, 5, 8, 10
+$req: 10, 20, 25
+answer: users * 1e6 * opens * req / 86400
+tol: 0.2
+unit: requests/s
+why: $users million × $opens × $req, divided by the 86,400 seconds of a day. In your head, take 100,000 seconds and add 15%. Exactly: $=.
+
+=== estimate peak
+title: From average to peak
+level: 1
+q: A service has $avg requests a second on average. The evening peak is $factor times that. One server manages $cap a second, and you never want to load it above 60%. How many servers?
+$avg: 500, 1200, 2000, 4000
+$factor: 2, 3, 4
+$cap: 200, 400, 500
+answer: math.ceil(avg * factor / (cap * 0.6))
+tol: 0.12
+unit: servers
+why: The peak is $avg × $factor. Each server gives $cap × 0.6. That makes $=, and one or two more so that you can lose one.
+
+=== estimate storage-year
+title: Disk for a year
+level: 1
+q: $posts million posts a day, $size KB each, kept in $copies copies. How many terabytes a year?
+$posts: 1, 5, 10, 50, 100
+$size: 1, 2, 5
+$copies: 2, 3
+answer: posts * 1e6 * size * 1e3 * copies * 365 / 1e12
+tol: 0.2
+unit: TB
+why: A million times a kilobyte is a gigabyte. So $posts × $size GB a day, times $copies copies, times 365: $= TB. Indexes come on top, often as much again.
+
+=== estimate bandwidth
+title: Out of the door
+level: 1
+q: At the peak, $viewers thousand people watch video at $rate Mbit/s. How much traffic is that, in Gbit/s?
+$viewers: 10, 50, 100, 200
+$rate: 3, 5, 8
+answer: viewers * 1000 * rate / 1000
+tol: 0.1
+unit: Gbit/s
+why: $viewers,000 × $rate Mbit/s = $= Gbit/s. A strong server sends 10 to 100. This is why video lives on CDNs.
+
+=== estimate little
+title: How many at once?
+level: 1
+q: $rate requests a second arrive, and each takes $ms ms. How many are in progress at any moment?
+$rate: 100, 200, 500, 1000, 2000
+$ms: 50, 100, 200, 400
+answer: rate * ms / 1000
+tol: 0.05
+unit: at once
+why: Little's law: rate × time. $rate × $ms/1000 = $=.
+
+=== estimate pool
+title: Connections you need
+level: 2
+q: $rate requests a second need the database. Each holds its connection for $ms ms. You want at most 50% of the connections busy. How many connections in total?
+$rate: 100, 300, 600, 1000
+$ms: 10, 20, 40, 100
+answer: rate * ms / 1000 / 0.5
+tol: 0.1
+unit: connections
+why: $rate × $ms/1000 are busy on average. Twice that gives $=. If it is more than about 100, look at *why* they are held so long.
+
+=== estimate cache-miss
+title: What the database sees
+level: 1
+q: $rps reads a second, and $hit% of them are answered by the cache. How many reach the database?
+$rps: 5000, 10000, 20000, 50000
+$hit: 80, 90, 95, 99
+answer: rps * (100 - hit) / 100
+tol: 0.05
+unit: reads/s
+why: Think in misses, not hits: $rps × (100 − $hit)% = $=.
+
+=== estimate cache-drop
+title: Four little percent
+level: 2
+q: The hit rate falls from $old% to $new%. By what factor does the load on the database rise?
+$old: 98, 99, 95
+$new: 80, 90, 85
+answer: (100 - new) / (100 - old)
+tol: 0.05
+unit: times
+why: Misses go from (100 − $old)% to (100 − $new)%. That is $= times as many. A few points at the top are worth more than many in the middle.
+
+=== estimate cache-ram
+title: Will it fit in memory?
+level: 2
+q: You want to cache the $n million most popular items. Each is $size KB, plus about 0.1 KB for key and bookkeeping. How many gigabytes?
+$n: 1, 5, 10, 50
+$size: 0.5, 1, 2, 4
+answer: n * 1e6 * (size + 0.1) * 1e3 / 1e9
+tol: 0.15
+unit: GB
+why: $n million × ($size + 0.1) KB = $= GB. Up to a few hundred gigabytes, one machine will do.
+
+=== estimate queue-drain
+title: When is it empty again?
+level: 2
+q: A worker pool handles $cap messages a second. For $mins minutes, $inn a second arrive. Then it is $out a second. How many minutes until the queue is empty, counted from the end of the rush?
+$cap: 100, 200
+$mins: 10, 20, 30
+$inn: 300, 400
+$out: 20, 50
+answer: (inn - cap) * mins / (cap - out)
+tol: 0.1
+unit: minutes
+why: During the rush, $inn − $cap a second pile up, for $mins minutes. Afterwards only $cap − $out a second are left over for catching up. That takes $= minutes.
+
+=== estimate utilisation-wait
+title: The price of being busy
+level: 2
+q: One server, random arrivals. Work takes $ms ms on average and it is $u% busy. How long does a request take on average, waiting included?
+$ms: 5, 10, 20
+$u: 50, 80, 90, 95
+answer: ms / (1 - u / 100)
+tol: 0.05
+unit: ms
+why: For a single queue: work ÷ (1 − utilisation) = $ms ÷ (1 − $u/100) = $= ms.
+
+=== estimate parallel-tail
+title: At least one of them is slow
+level: 2
+q: A page asks $n servers at once and needs all the answers. Each is slow in $p% of cases. In how many percent of pages is at least one slow?
+$n: 10, 20, 50, 100
+$p: 1, 2, 5
+answer: 100 * (1 - (1 - p / 100) ** n)
+tol: 0.1
+unit: %
+why: All of them fast: (1 − $p/100) to the power of $n. The rest is $=%.
+
+=== estimate chain-availability
+title: A chain is as strong as…
+level: 1
+q: A request needs $n services, one after the other. Each is available $a% of the time. How many hours a month (30 days) does the whole chain fail?
+$n: 5, 10, 20
+$a: 99.9, 99.95, 99.99
+answer: (1 - (a / 100) ** n) * 720
+tol: 0.12
+unit: hours
+why: With small numbers simply add: $n × (100 − $a)% of 720 hours. Exactly: $= hours.
+
+=== estimate parallel-availability
+title: One of two is enough
+level: 2
+q: A server is available $a% of the time. You run $n, independent of each other, and one is enough. How many *seconds* a year are all of them down?
+$a: 99, 99.5, 99.9
+$n: 2, 3
+answer: (1 - a / 100) ** n * 31536000
+tol: 0.1
+unit: seconds
+why: They must all be down at once: (100 − $a)% to the power of $n, times 31.5 million seconds: $=. The calculation's weak point is the word “independent”. Same rack, same release, same configuration: not independent.
+
+=== estimate rtt-loss
+title: How long does a question take?
+level: 2
+q: A new HTTPS connection to a server with $rtt ms round trip: TCP's handshake, TLS 1.3, then question and answer. The server thinks for $think ms. After how many ms does the first byte arrive?
+$rtt: 10, 40, 100, 200
+$think: 20, 50
+answer: 3 * rtt + think
+tol: 0.03
+unit: ms
+why: One round trip for TCP, one for TLS 1.3, one for the request itself: 3 × $rtt + $think = $= ms. DNS may add another.
+
+=== estimate transfer
+title: Move the archive
+level: 2
+q: You move $tb TB to another data centre over a $gbit Gbit/s line of which you may use 70%. How many hours?
+$tb: 10, 50, 100, 500
+$gbit: 1, 10
+answer: tb * 8e12 / (gbit * 1e9 * 0.7) / 3600
+tol: 0.15
+unit: hours
+why: $tb TB are 8 × $tb terabits. Divided by 0.7 × $gbit Gbit/s: $= hours. Beyond a few weeks, disks in a van are quicker.
+
+=== estimate shards
+title: How many shards?
+level: 2
+q: The data is $tb TB and grows by $grow% a year. One machine should hold at most $per TB. How many shards do you need so that it lasts for three years?
+$tb: 4, 10, 20
+$grow: 30, 50, 100
+$per: 1, 2
+answer: math.ceil(tb * (1 + grow / 100) ** 3 / per)
+tol: 0.12
+unit: shards
+why: $tb TB × (1 + $grow/100)³, divided by $per TB: $=. Take a somewhat larger number that is easy to divide, since splitting later is work.
+
+=== estimate fanout
+title: One post, many mailboxes
+level: 2
+q: $posts posts a second. An author has $followers followers on average, and each post is written into every follower's timeline. How many writes a second?
+$posts: 500, 1000, 5000
+$followers: 50, 200, 400
+answer: posts * followers
+tol: 0.05
+unit: writes/s
+why: $posts × $followers = $=. The average hides the problem: one author with 50 million followers causes 50 million writes with one post.
+
+=== estimate gpu-seats
+title: Seats on a GPU
+level: 3
+q: After loading the model, $free GB of GPU memory are free. Each token costs $kb KB of KV cache. Requests are $tokens tokens long. How many can run at once?
+$free: 20, 40, 60
+$kb: 250, 500
+$tokens: 1000, 2000, 4000
+answer: free * 1e6 / (kb * tokens)
+tol: 0.1
+unit: requests
+why: One request needs $kb KB × $tokens. $free GB ÷ that = $=.
+
+=== estimate metric-series
+title: A label too many
+level: 2
+q: A metric has the labels route ($routes values), status ($status) and server ($servers). Each series costs about 3 KB of memory. How many megabytes?
+$routes: 20, 50, 200
+$status: 5, 8
+$servers: 20, 100, 500
+answer: routes * status * servers * 3 / 1000
+tol: 0.1
+unit: MB
+why: $routes × $status × $servers series × 3 KB = $= MB. Now imagine a user id as a fourth label.
+
+=== estimate birthday
+title: Will two ids collide?
+level: 3
+q: You shorten links to random codes of $len symbols out of 62. You have $n million links. What is the chance, in percent, that the *next* code is already taken?
+$len: 5, 6
+$n: 10, 50, 100
+answer: 100 * n * 1e6 / 62 ** len
+tol: 0.15
+unit: %
+why: $n million used, out of 62 to the power of $len: $=%. So check on insert, with a unique constraint, and try again when it fails.
+
+=== estimate backup-window
+title: How long until it is back?
+level: 2
+q: The database has $tb TB. A restore from object storage runs at $mb MB/s, and then replaying the log takes another $log minutes. How many hours are you down?
+$tb: 1, 2, 5, 10
+$mb: 200, 500, 1000
+$log: 30, 60
+answer: tb * 1e6 / mb / 3600 + log / 60
+tol: 0.12
+unit: hours
+why: $tb TB ÷ $mb MB/s, plus $log minutes: $= hours. This is your real RTO, whatever is written in the plan.

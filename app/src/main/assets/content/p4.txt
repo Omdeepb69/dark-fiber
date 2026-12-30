@@ -1,0 +1,582 @@
+=== paper p-dynamodb
+needs: sharding, quorums
+title: Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service
+short: DynamoDB
+source: dynamodb
+strand: 11
+level: 3
+min: 12
+from: p-dynamo, p-paxos, p-gray
+goal: Read what ten years of operation teach that a design cannot.
+---
+[Dynamo](doc:p-dynamo) of 2007 was brilliant, and even inside Amazon many teams would not have it: they would have had to *run* it. They preferred SimpleDB, which was a service, although a table could hold only 10 GB. In 2012 came DynamoDB: the reach of the one and the comfort of the other. Ten years later its makers tell what they learned. On Prime Day 2021 it answered up to **89.2 million** requests a second {dynamodb}.
+
+::ask shard-key
+At first every partition got a fixed share of what the customer had paid for: 1,000 units over 10 partitions makes 100 each. What went wrong?
++ Hot keys: one partition is throttled while the table as a whole is half idle :: The customer pays for 1,000, gets 300, and does not understand why.
++ When a partition grew too large and was split in two, each got only half :: Growing *slowed it down*, of all things.
+- Nothing. Every partition got the same, and that is as fair as it can be :: Fair to partitions. Customers do not know what partitions are.
+::
+
+The history of the repairs is the most instructive part. First **bursting**: unused rights are kept for five minutes. Then **adaptive capacity**: a busy partition gets more. In the end the limit was lifted off the partition altogether: **global admission control** counts for the whole table, and each router fetches a few tokens at a time.
+
+::note idea
+Do not let your inner divisions show in the promise you make. Limits belong where the customer thinks, at the table, not where your data happens to lie.
+::
+
+## A leader, and spare parts of an unusual kind
+Each partition is a [Paxos](doc:p-paxos) group in three data centres, with one leader, so a strongly consistent read is possible. If one copy fails, copying many gigabytes takes minutes. So the group adds a **log replica** at once: a member that has only the latest log, no data. That takes seconds, and a majority is safe again.
+
+::ask health-check
+A leader is alive, but one follower cannot reach it. The follower thinks “the leader is dead” and calls an election. The result is a needless interruption. What did they change?
+- Wait longer before each election :: Then real failures would last longer.
++ First ask the other followers :: Can *you* reach it? If one says yes, it is a [gray failure](doc:p-gray) in the network, and the follower keeps still. False alarms dropped sharply.
+- Allow two leaders for a short time :: Please, no.
+::
+
+## The cache which had to be always cold
+Routers remembered where each partition lies. Over 99% of requests found it in the cache. Wonderful, until many new routers started at once, all empty, and the metadata service got a hundred times its load.
+
+::ask metastable
+What is their remedy?
+- A larger cache in each router, so that it is hit even more often :: It would have made the drop even higher.
++ Every hit *also* causes a query in the background :: So the metadata service (MemDS) constantly gets the same load, whether caches are warm or cold. Wasteful, and predictable. They call it **constant work**.
+- Restart routers one by one, never several :: Helps too, until something forces all of them.
+::
+
+::note assumption
+Predictable latency is worth more to customers than the lowest one. That is a choice, and the paper makes it openly.
+::
+::note limit
+You only get what the key allows. No joins. Badly chosen keys remain a customer's problem, even if the service softens much of it.
+::
+::note today
+Formal models: the authors check changes to the protocol with TLA+ *before* writing code. And in October 2025, a race in DynamoDB's own DNS automation caused one of the largest cloud outages ([read it here](doc:inc-dynamo)). Ten years of care do not protect you from what lies beside it.
+::
+
+::write
+Where in your systems does a cache with a high hit rate hide what would happen without it? Suggest a way to find out without harm.
+- Compare the load behind the cache at the present hit rate with the load at 0%
+- Can the service behind bear that? If not, it is hidden capacity
+- Empty the cache for 1% of traffic, or one node at a time, and watch
+- Constant work: let some hits ask anyway, so that the load never drops far
+::
+
+::card replication
+What is a log replica, and why is it quick to add?
+= A group member with only the recent write-ahead log, without data. It copies seconds' worth of log instead of gigabytes, and restores the write quorum.
+::
+::card hit-rate
+What does “constant work” mean in DynamoDB's metadata cache?
+= Even cache hits trigger a background refresh, so the service behind sees the same load whether caches are warm or cold.
+::
+
+=== paper p-tao
+needs: cache, replicas
+title: TAO: Facebook's Distributed Data Store for the Social Graph
+short: TAO
+source: tao
+strand: 8
+level: 3
+min: 11
+from: p-memcache
+goal: See what a cache can do once it understands its data.
+---
+“Ann checked in at the Golden Gate Bridge with Bo. Cathy commented. David likes it.” For Facebook this is a graph: people, places and comments as **objects**, and “friend of”, “likes”, “was at” as **associations** between them {tao}.
+
+In [memcache](doc:p-memcache), a list of 5,000 likes is *one* value. Someone adds a like: delete the whole list, read it all again.
+
+::ask caching
+What would be better?
+- A shorter time to live, so that a stale list is soon replaced by a fresh one :: Even more reloading.
++ A cache that knows “this is a list, sorted by time, and I add one at the front” :: For that, it has to understand the operation and not just store bytes.
+- Not caching lists at all, only the single objects inside them :: Then the database gets everything.
+::
+
+::note idea
+Offer few operations, made for *one* use: the newest 50 associations of a kind; how many are there; is there one from A to B? With that, the cache can answer, add and count by itself, and clients become simple again.
+::
+
+## Two levels
+::arch
+# One region with the master, one without
+w1 client Web servers 0,0
+f1 cache Followers 1,0
+l1 cache Leader 2,0
+d1 db MySQL 2,1
+w2 client Far web servers 0,2
+f2 cache Followers 1,2
+l2 cache Leader 1,1
+w1 -> f1 -> l1 -> d1
+w2 -> f2 -> l2 -> d1
+::
+
+Many **follower** caches answer. If one does not know, it asks the one **leader** cache which is responsible for this part of the data. Only leaders speak to the database. So a thousand misses at once become one query, and that solves the stampede for good.
+
+::ask consistency-models
+You write a comment and reload. Your follower cache handled your write. Will you see the comment?
++ Yes: the follower passes the write on, and takes the new value with the answer :: Read your own writes, as long as you stay with the same one.
+- No, never at once: the caches are only updated after a while :: It is a common case, and it has to work.
+- Yes, and so does everybody else in the world, at the same moment :: The other followers get a message, a moment later.
+::
+
+::num unit="reads per write" tol=0.05 concept=caching
+Of all requests, 99.8% are reads. How many reads are there to each write?
+= 499
+99.8 ÷ 0.2. A cache is worth as much as this ratio.
+::
+
+One more detail that pays: most questions have the answer “no”. *Has Ann liked this?* No. So the empty answer has to be cached too, and because the cache knows the *whole* list's length, it often knows the “no” without looking.
+
+::note assumption
+Slightly old is acceptable. When in doubt, answering is more important than being right.
+::
+::note limit
+Two associations that belong together, such as “friend” in both directions, are not written atomically. If one fails, a job repairs it later.
+::
+::note today
+In 2021 Facebook described RAMP-TAO, which adds atomic visibility. The general lesson remains: a *narrow* interface can be made fast, and a general one cannot.
+::
+
+::card caching
+Why did TAO replace memcache's plain key-value cache for the graph?
+= It understands objects and lists, so it can update, count and range-read in place, instead of invalidating entire lists.
+::
+::card stampede
+How do TAO's leader caches prevent a stampede?
+= All misses for a piece of data go through one leader cache, which sends a single query to the database.
+::
+
+=== paper p-gorilla
+needs: traces
+title: Gorilla: A Fast, Scalable, In-Memory Time Series Database
+short: Gorilla
+source: gorilla
+strand: 12
+level: 2
+min: 10
+goal: Use the dullness of data.
+---
+Facebook's monitoring stored its measurements in HBase. As the number of series grew, queries became slower and slower: the 90th percentile was at several seconds, and nobody looks *around* in a tool like that. The engineers measured what people asked for, and found: **85%** of queries concerned the last 26 hours {gorilla}.
+
+::ask caching
+What follows from that?
+- Buy faster disks, so that all of the data can be read equally quickly :: 15% of the use would determine 100% of the price.
++ Keep the last 26 hours in *memory*, and leave the rest where it is :: Provided they fit. That is the paper's second half.
+- Delete everything that is older than 26 hours, as hardly anyone asks for it :: The remaining 15% are often the important ones.
+::
+
+## Sixteen bytes become 1.37
+A point is a time and a value, 8 bytes each. In memory, that is too much. But look at the data: a point every 60 seconds, almost to the second. And values like 12, 12, 12, 13, 12.
+
+::note idea
+Do not store numbers. Store how they **differ from what was expected**. For the time: the change of the *distance*. It is nearly always 0, so one bit. For the value: XOR with the one before. If equal, one bit.
+::
+
+::seq Time, Expectation, Bits
+# Four timestamps
+Time -> Bits: 12:00:00 complete, 64 bits
+Time -> Bits: 12:01:00 distance 60, 14 bits
+Time -> Expectation: 12:02:00: distance 60 again
+Expectation -> Bits: 0 | One bit
+Time -> Expectation: 12:03:01: distance 61
+Expectation -> Bits: +1 | Nine bits
+::
+
+About **96%** of times need a single bit, and **51%** of values. On average 1.37 bytes per point, twelve times smaller.
+
+::task gorilla
+
+::ask durability
+Data in memory only. What happens when a machine crashes?
+- Everything on it is lost, and the graphs show a gap there for ever :: Partly.
++ Two regions each have a full copy, and the disk gets it as well, although not every point at once :: A few seconds may be missing. For monitoring that is fine: an alarm at the right *time* is worth more than a complete history. In the paper they chose availability, deliberately.
+- Nothing can be lost, because each point is on disk before it is confirmed :: That would have cost a wait for each point.
+::
+
+Queries became 73 times quicker than with HBase, and that changed *use*: engineers could now have a tool compare thousands of series automatically and list which of them moved together with an error rate. Speed creates new uses.
+
+::note assumption
+Regular intervals, slowly changing values, and only the recent past in demand.
+::
+::note limit
+Each new series costs a base amount. A label with many values destroys the gain: see [cardinality](doc:traces). And once a block of two hours is closed, late points are no longer welcome.
+::
+::note today
+Prometheus, InfluxDB, M3 and VictoriaMetrics all use this encoding or a close relative.
+::
+
+::num unit=GB tol=0.08 concept=cardinality
+10 million series, one point a minute, 26 hours, 1.37 bytes each. How many GB of memory?
+= 21.4
+10 million × 1,560 points × 1.37 bytes. With 16 bytes it would be 250 GB.
+::
+
+::card observability
+Why does Gorilla keep only 26 hours in memory?
+= About 85% of queries concerned that period. Older data stays in slower storage.
+::
+::card observability
+How does Gorilla compress timestamps to a single bit most of the time?
+= It stores the change of the interval between points, which is 0 for regular measurements.
+::
+
+=== paper p-monarch
+needs: traces, ids
+title: Monarch: Google's Planet-Scale In-Memory Time Series Database
+short: Monarch
+source: monarch
+strand: 12
+level: 3
+min: 10
+from: p-gorilla, p-spanner
+goal: Ask yourself what your alarm system may depend on.
+---
+Google's first monitoring system, Borgmon, let each team run its own. Prometheus is a child of its ideas. With thousands of teams, that meant thousands of small systems, each configured, watched and repaired by someone. Monarch is *one* for all, with close to a petabyte in memory and terabytes arriving each second {monarch}.
+
+::ask availability
+All of Google's storage systems are watched by Monarch. So where may it store its data?
+- In Spanner, the best there is :: And who sounds the alarm when Spanner fails?
++ In its own memory :: An alarm must not depend on what it watches. This circle would close at the worst moment.
+- Nowhere :: In memory, in three copies.
+::
+
+::note idea
+For an alarm, **lately and almost certainly** beats *completely and later*. If the choice is between being consistent and answering, Monarch answers, drops late points, and says that part of the result is missing.
+::
+
+## Close to where it arises
+Data stays in the **zone** where it is measured. Only the question travels.
+
+::arch
+# A question goes down, results come up
+q client Alert rule 1,0
+g server Global 1,0.7
+z1 server Zone Europe 0,1.4
+z2 server Zone US 2,1.4
+l1 mem Leaves 0,2.1
+l2 mem Leaves 2,2.1
+q -> g
+g -> z1 -> l1
+g -> z2 -> l2
+::
+
+The query is divided. Each leaf adds up what it has, the zone adds up the leaves, the global level the zones. Only small partial sums cross oceans. You know that from [MapReduce](doc:p-mapreduce).
+
+::ask scatter-gather
+Asking every leaf for every query would be hopeless. How does Monarch know whom to leave out?
+- By a central list of all series :: Billions. Changing constantly.
++ By a small index of *hints* :: Which three-letter pieces occur in names, for each leaf. It may say “perhaps” for no reason, but never leaves anyone out wrongly. The same idea as a [Bloom filter](doc:lsm). The paper says it cuts out more than 99% of leaves for typical queries.
+- By chance :: No.
+::
+
+**Push instead of pull.** Early versions fetched measurements from each program. That needed a directory of all programs, everywhere. Now each program sends to a nearby address.
+
+::note debate
+Pull or push? Prometheus pulls, and has good reasons: you see at once that a target is *missing*, and can look at it with a browser. Monarch pushes, because at its size the directory was the harder part.
+::
+::note assumption
+Structured data: names, types and labels are declared beforehand. That allows the index and the adding up.
+::
+::note limit
+Only Google has it. And one system for all means that one team's bad label can hit everyone, so there have to be quotas.
+::
+::note today
+Thanos, Cortex and Mimir join many Prometheus instances into something similar. And a useful question for tonight: does your status page run in the same cloud as your product?
+::
+
+::card observability
+Why does Monarch not store its data in Google's databases?
+= They depend on Monarch for their alerts. A monitoring system must not depend on what it monitors.
+::
+::card scatter-gather
+How does Monarch avoid asking all leaves?
+= A compact index of name fragments per leaf rules out most of them. It can give false positives, never false negatives.
+::
+
+=== paper p-ytrec
+needs: search
+title: Deep Neural Networks for YouTube Recommendations
+short: YouTube recommendations
+source: ytrec
+strand: 8
+level: 2
+min: 10
+goal: Find a dozen among millions, within the time of a blink.
+---
+You open YouTube. Out of millions of videos, a dozen have to appear, in the time of a page load. A good model needs a moment for each video. For all of them it would need minutes {ytrec}.
+
+::ask tail-latency
+What would you do?
+- A smaller model that is quick enough to judge all the millions of videos in time :: Quick, and bad.
++ Two stages: a rough one that leaves hundreds out of millions, and a careful one that sorts those hundreds :: Both papers and practice have settled on this *funnel*. The first must not *miss* anything good, the second must *order* well.
+- Calculate the whole list for each person the night before, when machines are idle :: And what somebody watches this morning counts for nothing?
+::
+
+::arch
+# The funnel
+u client You 0,1
+c server Candidates: millions → hundreds 1,0.3
+r server Ranking: hundreds → dozens 1,1.7
+p server Your page 2,1
+u -> c -> r -> p
+::
+
+## Stage one: neighbours in space
+Each video becomes a point in a space with, say, 256 dimensions. From what you have watched, a second model calculates *your* point. Then: which videos are closest? That is a [search for nearest neighbours](doc:search), and an approximate one is good enough.
+
+::note idea
+Do the heavy part beforehand (all video points, fixed), and only the light part when asked (one point for you and one neighbour search). Nearly every recommender works like this today.
+::
+
+## Stage two: what do you want to improve?
+::ask sli-slo
+If you sort by the probability of a *click*, what do you get?
+- The best videos, since people know what is good :: Look at the thumbnails.
++ Loud thumbnails and titles that promise too much :: So they predict the expected **watch time**. What you measure is what you get: the choice of target decides more than the choice of model.
+- Mostly the newest ones, whatever they are like :: No.
+::
+
+## Two traps
+**The age.** Training data comes from the past, so the model prefers what was popular *in the past*. The authors give it the *age of the example* as an input, and set it to zero when serving. In the paper's figure you can see how the model then follows the short life of a new video.
+
+**The future in the training.** If you hide a *random* video of a person and let the model guess it, it also sees what they watched *afterwards*. In real life it never has that. So: always predict the *next* one, from what came before.
+
+::write
+You build recommendations for a shop with 5 million articles. Sketch the two stages, and say what you calculate beforehand and what on the request.
+- Beforehand: vectors for all articles, an index for neighbours, popular items per category
+- On the request: the visitor's vector from the last things they looked at, then a few hundred candidates from several sources
+- Ranking with price, stock, and what this visitor did, within about 50 ms
+- A fallback, such as bestsellers, if one stage is too slow
+- Measure purchases or satisfaction, not only clicks
+::
+
+::note assumption
+Hundreds of billions of examples, and that watching means liking.
+::
+::note limit
+A paper by its makers without comparable data for others. It says little about what such a target does to people, a question that has since become much louder.
+::
+::note today
+Two towers, vector search, a ranker for several goals at once: the shape has remained. The networks inside have changed (transformers over the history).
+::
+
+::card vector-index
+Why do large recommenders work in two stages?
+= A cheap one reduces millions to hundreds (recall), and an expensive one orders those (precision).
+::
+::card vector-index
+What is computed ahead of time in a two-tower recommender?
+= The items' vectors and their neighbour index. Only the user's vector is computed on request.
+::
+
+=== paper p-bbr
+needs: congestion
+title: BBR: Congestion-Based Congestion Control
+short: BBR
+source: bbr
+strand: 2
+level: 3
+min: 10
+from: p-jacobson
+goal: Stop taking loss for a measure of fullness.
+---
+[Jacobson's](doc:p-jacobson) rule since 1988: send more until something gets lost. That was right when buffers were small. Today it goes wrong in *both* directions {bbr}.
+
+::ask congestion-control
+What happens with a rule that looks at losses, if buffers are very large?
++ It fills them :: Every packet then waits in a long queue. *Bufferbloat*: someone uploads photos, and the video call stutters.
+- Nothing is lost, so all is well :: Nothing is lost, and everything is late.
+- It sends too little :: That happens in the *other* case: tiny buffers or a little radio noise. Then it takes every small loss for congestion and brakes for no reason.
+::
+
+## The picture that explains everything
+Increase the amount of data on the way, slowly. At first the *rate* rises and the *time* stays the same: the line is not full yet. At one point the line is full. From then on the rate stays the same and the *time* rises: you are only filling the queue. Loss occurs much later, when the queue overflows.
+
+::note idea
+The best place is where the line is just full and the queue still empty. Leonard Kleinrock showed that in 1979. Loss-based rules work at the *other* end, where the queue runs over. BBR looks for the first point.
+::
+
+::num unit=KB tol=0.03 concept=bdp
+A path delivers 100 Mbit/s and has 40 ms round trip when empty. How many KB should be on the way?
+= 500
+12.5 MB/s × 0.04 s = 500 KB: the [bandwidth-delay product](doc:tcp).
+::
+
+## Two numbers which cannot be measured at the same time
+You need the **bottleneck's rate** and the **shortest round trip**. For the rate, you have to fill the line, and then a queue hides the shortest time. For the time, you have to empty the queue, and then you do not see the rate. A sort of uncertainty principle.
+
+BBR therefore measures *in turns*. It sends at the estimated rate, for one round a little faster (is there more?), then a little slower (empty the queue again). Every ten seconds it goes down to almost nothing for a moment, to see the bare time.
+
+::seq Sender, Path
+# One cycle
+Sender -> Path: ×1.25: does more come out?
+Path -> Sender: no, only the time rises
+Sender -> Path: ×0.75: let the queue drain
+Sender -> Path: ×1.0, six rounds
+Sender -> Path: every 10 s: 4 packets only
+Path -> Sender: so this is the bare round trip
+::
+
+Within Google's network between data centres, throughput rose by between 2 and 25 times compared with CUBIC, depending on the path. On YouTube, delay fell most where networks are poor.
+
+::note assumption
+The capacity of the path remains the same for a few seconds.
+::
+::note limit
+Fairness. Version 1 could push CUBIC connections aside in small buffers, and caused many losses there. Versions 2 and 3 take losses and marks from the network into account again.
+::
+::note today
+In Linux since 4.9, and used by Google, YouTube and many CDNs. In your own services you find the same choice: if you limit by *errors*, it is already late. Limit when *times* begin to rise.
+::
+
+::card congestion-control
+What does BBR measure instead of loss?
+= The bottleneck's bandwidth and the minimum round trip time, and it keeps about their product in flight.
+::
+::card bdp
+Why can BBR not measure both of its numbers at once?
+= Bandwidth needs a full pipe, the bare round trip an empty queue. So it alternates.
+::
+
+=== paper p-orca
+needs: inference
+title: Orca: A Distributed Serving System for Transformer-Based Generative Models
+short: Orca
+source: orca
+strand: 12
+level: 3
+min: 10
+goal: Decide anew after every word.
+---
+A classic neural network answers in one pass: picture in, “cat” out. You collect 32 pictures, calculate them together and return 32 answers. The whole serving software was built for that. Then came models that answer *word by word*, each with a different number of words {orca}.
+
+::ask continuous-batching
+In a batch of eight, seven answers have 10 words and one has 500. What happens with the old way?
++ The seven finished ones wait until the long one is done :: Their places are calculated along with it, for nothing.
++ New arrivals wait for the whole batch too :: Even if they want just one word.
+- The long one is cut off after ten words, so that all are done together :: Usually not.
+::
+
+::note idea
+Do not decide for each *request*, but for each **iteration**: after every single step, the scheduler looks who is finished, sends those off, and takes new ones in.
+::
+
+::sim batch
+
+::task batcher
+
+## The difficulty
+Calculating together works if all have the same shape. But now one is at word 3, another at word 200, and a third is just reading its question. The heart of the model, attention, looks back over each one's own past, and those differ in length.
+
+::ask llm-serving
+How does Orca solve this?
+- It fills all of them up to the same length :: That was the waste.
++ **Selective batching** :: Most operations do not care about the length and are calculated for all together. Only attention is done for each separately. Most of the calculation is in the part that can be shared.
+- It sorts requests by length :: Which you do not know in advance.
+::
+
+The scheduler also has to keep memory in mind: whoever is in needs room for *all* the words still to come. Orca reserves the maximum for each at the start, so it never gets stuck.
+
+In the test with a model of GPT-3's size, 175 billion parameters: up to **36.9 times** the throughput of NVIDIA's FasterTransformer at the same latency.
+
+::note assumption
+Lengths vary greatly. If all answers were equally long, there would be little to gain.
+::
+::note limit
+Two follow. Reserving for the maximum wastes most of the memory, and [vLLM](doc:p-vllm) shows how much. And a newcomer with a long question holds up everybody's next word. Later systems cut the reading of the question into pieces, or do it on separate machines.
+::
+::note today
+“Continuous batching” is a standard feature in vLLM, TensorRT-LLM and others. The model of thought is old: it is a [process scheduler](doc:threads), and an answer's word is its time slice.
+::
+
+::num unit=% tol=0.05 concept=continuous-batching
+Eight in a batch: seven with 10 steps, one with 500. What percentage of the places' steps do useful work in the old way?
+= 14.3
+Useful: 7 × 10 + 500 = 570. Occupied: 8 × 500 = 4,000. 14%.
+::
+
+::card continuous-batching
+What is iteration-level scheduling?
+= The batch is put together anew after each generated token. Finished requests leave at once, and waiting ones join.
+::
+::card llm-serving
+What is selective batching in Orca?
+= Operations that do not depend on sequence length are batched across requests. Attention is handled per request.
+::
+
+=== paper p-vllm
+needs: inference
+title: Efficient Memory Management for Large Language Model Serving with PagedAttention
+short: vLLM
+source: vllm
+strand: 12
+level: 3
+min: 11
+from: p-orca
+goal: Meet an operating system's oldest trick on the newest hardware.
+---
+After [Orca](doc:p-orca), batches were always full. Now the limit was *how many fit*. For every word so far, a model keeps intermediate results, the **KV cache**. For a model with 13 billion parameters that can be up to 1.6 GB for one request. The authors measured how much of this memory really held something useful: between **20.4 and 38.2%** {vllm}.
+
+::ask llm-serving
+Where does the rest go?
++ Reserved for words that never come :: You reserve 2,048 and the answer has 60.
++ Gaps of unsuitable size between requests :: External fragmentation.
++ The same beginning, stored many times over :: Every request begins with the same page of instructions.
+::
+
+This is the situation of computers in 1960: each program needed one piece of memory in one part, as large as it might ever become.
+
+::note idea
+**Pages.** Cut memory into small blocks of, say, 16 words. Hand out one when it is needed. A table per request says which block comes next. The blocks may lie anywhere.
+::
+
+::table
+operating system | vLLM
+page | block of KV cache
+byte | token
+process | request
+page table | block table
+`fork` with copy-on-write | several answers to one question
+swapping to disk | moving to the computer's own memory, or calculating again
+::
+
+::ask page-cache
+One question, four answers wanted at the same time. How much memory for the common beginning?
+- Four times as much, one for each answer, as they will differ later on :: That was before.
++ Once. All four tables point to the same blocks, with a counter :: Only when one writes into a shared block does it get a copy of its own. Exactly like `fork` in Unix.
+- None, since it is thrown away once it has been read :: Once, it has to be there.
+::
+
+What is wasted now is at most the rest of the last block for each request. The result: **2 to 4 times** as many requests at the same latency as the best systems at the time.
+
+## When memory runs out all the same
+Now nothing has been reserved, so all may grow at once until nothing is left. Then somebody has to go: the latest to arrive. Its blocks are moved out, or thrown away and calculated again later. Surprisingly often the second is quicker, since the question and what has been written so far can be read in *one* pass.
+
+::note assumption
+Memory, not computing, is the limit. For short questions and small models that is not true, and the paper shows it.
+::
+::note limit
+Attention has to work with scattered blocks, for which the GPU programs had to be written anew. And the software now knows the inside of the model, which has to be done for each new kind.
+::
+::note today
+vLLM is one of the most used open serving systems. Keeping blocks *between* requests, **prefix caching**, brings the most for chats and agents with long, equal beginnings.
+::
+
+::write
+Your GPU is only 40% busy, and yet requests queue. Explain it to someone who wants to buy a faster GPU.
+- The limit is memory for running requests, not computing
+- Each running request holds its KV cache until it is done
+- So look at how many tokens are reserved and how many are used
+- Try: paging, shared prefixes, shorter maximum lengths, a smaller or quantised model
+- A GPU with more memory helps. One that computes faster does not
+::
+
+::card llm-serving
+What problem does PagedAttention solve?
+= Reserving memory for each request's maximum length wasted most of the KV cache. Small blocks are handed out as needed instead.
+::
+::card llm-serving
+How do several requests share a common prefix in vLLM?
+= Their block tables point to the same physical blocks, with copy-on-write when one of them changes a block.
+::

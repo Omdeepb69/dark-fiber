@@ -1,0 +1,80 @@
+lamport78	Time, Clocks, and the Ordering of Events in a Distributed System	Leslie Lamport	1978	CACM	https://lamport.azurewebsites.net/pubs/time-clocks.pdf
+endtoend	End-to-End Arguments in System Design	Saltzer, Reed, Clark	1984	ACM TOCS	https://web.mit.edu/Saltzer/www/publications/endtoend/endtoend.pdf
+flp	Impossibility of Distributed Consensus with One Faulty Process	Fischer, Lynch, Paterson	1985	JACM	https://groups.csail.mit.edu/tds/papers/Lynch/jacm85.pdf
+jacobson88	Congestion Avoidance and Control	Van Jacobson, Michael Karels	1988	SIGCOMM	https://ee.lbl.gov/papers/congavoid.pdf
+aries	ARIES: A Transaction Recovery Method Supporting Fine-Granularity Locking and Partial Rollbacks Using Write-Ahead Logging	Mohan et al.	1992	ACM TODS	https://web.stanford.edu/class/cs345d-01/rl/aries.pdf
+lsm	The Log-Structured Merge-Tree (LSM-Tree)	O'Neil, Cheng, Gawlick, O'Neil	1996	Acta Informatica	https://www.cs.umb.edu/~poneil/lsmtree.pdf
+karger97	Consistent Hashing and Random Trees	Karger et al.	1997	STOC	https://www.cs.princeton.edu/courses/archive/fall09/cos518/papers/chash.pdf
+paxos	Paxos Made Simple	Leslie Lamport	2001	ACM SIGACT News	https://lamport.azurewebsites.net/pubs/paxos-simple.pdf
+cap	Brewer's Conjecture and the Feasibility of Consistent, Available, Partition-Tolerant Web Services	Gilbert, Lynch	2002	ACM SIGACT News	https://groups.csail.mit.edu/tds/papers/Gilbert/Brewer2.pdf
+gfs	The Google File System	Ghemawat, Gobioff, Leung	2003	SOSP	https://static.googleusercontent.com/media/research.google.com/en//archive/gfs-sosp2003.pdf
+mapreduce	MapReduce: Simplified Data Processing on Large Clusters	Dean, Ghemawat	2004	OSDI	https://static.googleusercontent.com/media/research.google.com/en//archive/mapreduce-osdi04.pdf
+bigtable	Bigtable: A Distributed Storage System for Structured Data	Chang et al.	2006	OSDI	https://static.googleusercontent.com/media/research.google.com/en//archive/bigtable-osdi06.pdf
+chubby	The Chubby Lock Service for Loosely-Coupled Distributed Systems	Mike Burrows	2006	OSDI	https://static.googleusercontent.com/media/research.google.com/en//archive/chubby-osdi06.pdf
+dynamo	Dynamo: Amazon's Highly Available Key-value Store	DeCandia et al.	2007	SOSP	https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf
+dapper	Dapper, a Large-Scale Distributed Systems Tracing Infrastructure	Sigelman et al.	2010	Google Technical Report	https://static.googleusercontent.com/media/research.google.com/en//archive/papers/dapper-2010-1.pdf
+zookeeper	ZooKeeper: Wait-free Coordination for Internet-scale Systems	Hunt, Konar, Junqueira, Reed	2010	USENIX ATC	https://www.usenix.org/legacy/event/atc10/tech/full_papers/Hunt.pdf
+haystack	Finding a Needle in Haystack: Facebook's Photo Storage	Beaver et al.	2010	OSDI	https://www.usenix.org/legacy/event/osdi10/tech/full_papers/Beaver.pdf
+kafka	Kafka: a Distributed Messaging System for Log Processing	Kreps, Narkhede, Rao	2011	NetDB	https://www.microsoft.com/en-us/research/wp-content/uploads/2017/09/Kafka.pdf
+crdt	Conflict-free Replicated Data Types	Shapiro, Preguiça, Baquero, Zawirski	2011	SSS	https://inria.hal.science/hal-00932836/document
+pacelc	Consistency Tradeoffs in Modern Distributed Database System Design	Daniel Abadi	2012	IEEE Computer	https://www.cs.umd.edu/~abadi/papers/abadi-pacelc.pdf
+spanner	Spanner: Google's Globally-Distributed Database	Corbett et al.	2012	OSDI	https://static.googleusercontent.com/media/research.google.com/en//archive/spanner-osdi2012.pdf
+tail	The Tail at Scale	Jeffrey Dean, Luiz André Barroso	2013	CACM	https://research.google/pubs/the-tail-at-scale/
+memcache	Scaling Memcache at Facebook	Nishtala et al.	2013	NSDI	https://www.usenix.org/system/files/conference/nsdi13/nsdi13-final170_update.pdf
+raft	In Search of an Understandable Consensus Algorithm	Diego Ongaro, John Ousterhout	2014	USENIX ATC	https://raft.github.io/raft.pdf
+simpletesting	Simple Testing Can Prevent Most Critical Failures	Yuan et al.	2014	OSDI	https://www.usenix.org/system/files/conference/osdi14/osdi14-paper-yuan.pdf
+borg	Large-scale cluster management at Google with Borg	Verma et al.	2015	EuroSys	https://static.googleusercontent.com/media/research.google.com/en//pubs/archive/43438.pdf
+dataflow	The Dataflow Model	Akidau et al.	2015	VLDB	https://www.vldb.org/pvldb/vol8/p1792-Akidau.pdf
+maglev	Maglev: A Fast and Reliable Software Network Load Balancer	Eisenbud et al.	2016	NSDI	https://www.usenix.org/system/files/conference/nsdi16/nsdi16-paper-eisenbud.pdf
+aurora	Amazon Aurora: Design Considerations for High Throughput Cloud-Native Relational Databases	Verbitski et al.	2017	SIGMOD	https://web.stanford.edu/class/cs245/readings/aurora.pdf
+grayfailure	Gray Failure: The Achilles' Heel of Cloud-Scale Systems	Huang et al.	2017	HotOS	https://www.microsoft.com/en-us/research/wp-content/uploads/2017/06/paper-1.pdf
+metastable	Metastable Failures in Distributed Systems	Bronson, Aghayev, Charapko, Zhu	2021	HotOS	https://sigops.org/s/conferences/hotos/2021/papers/hotos21-s11-bronson.pdf
+dynamodb	Amazon DynamoDB: A Scalable, Predictably Performant, and Fully Managed NoSQL Database Service	Elhemali et al.	2022	USENIX ATC	https://www.usenix.org/system/files/atc22-elhemali.pdf
+vllm	Efficient Memory Management for Large Language Model Serving with PagedAttention	Kwon et al.	2023	SOSP	https://arxiv.org/pdf/2309.06180
+orca	Orca: A Distributed Serving System for Transformer-Based Generative Models	Yu et al.	2022	OSDI	https://www.usenix.org/system/files/osdi22-yu.pdf
+tao	TAO: Facebook's Distributed Data Store for the Social Graph	Bronson et al.	2013	USENIX ATC	https://www.usenix.org/system/files/conference/atc13/atc13-bronson.pdf
+monarch	Monarch: Google's Planet-Scale In-Memory Time Series Database	Adams et al.	2020	VLDB	https://www.vldb.org/pvldb/vol13/p3181-adams.pdf
+gorilla	Gorilla: A Fast, Scalable, In-Memory Time Series Database	Pelkonen et al.	2015	VLDB	https://www.vldb.org/pvldb/vol8/p1816-teller.pdf
+ytrec	Deep Neural Networks for YouTube Recommendations	Covington, Adams, Sargin	2016	RecSys	https://static.googleusercontent.com/media/research.google.com/en//pubs/archive/45530.pdf
+bbr	BBR: Congestion-Based Congestion Control	Cardwell et al.	2016	ACM Queue	https://research.google/pubs/bbr-congestion-based-congestion-control-2/
+discord	How Discord Stores Trillions of Messages	Bo Ingram, Discord	2023	Discord blog	https://discord.com/blog/how-discord-stores-trillions-of-messages
+figma	How Figma's multiplayer technology works	Evan Wallace, Figma	2019	Figma blog	https://www.figma.com/blog/how-figmas-multiplayer-technology-works/
+stripe	Designing robust and predictable APIs with idempotency	Brandur Leach, Stripe	2017	Stripe blog	https://stripe.com/blog/idempotency
+shopify	A Pods Architecture To Allow Shopify To Scale	Xavier Denis, Shopify	2018	Shopify Engineering	https://shopify.engineering/a-pods-architecture-to-allow-shopify-to-scale
+ghsearch	The technology behind GitHub's new code search	Timothy Clem, GitHub	2023	GitHub blog	https://github.blog/engineering/the-technology-behind-githubs-new-code-search/
+h3	H3: a hexagonal hierarchical geospatial index	Uber Technologies (open source)	2018	h3geo.org	https://h3geo.org/docs/
+s3	Building and operating a pretty big storage system called S3	Andy Warfield	2023	All Things Distributed	https://www.allthingsdistributed.com/2023/07/building-and-operating-a-pretty-big-storage-system.html
+twitter	Timelines at Scale	Raffi Krikorian, Twitter	2012	InfoQ (QCon)	https://www.infoq.com/presentations/Twitter-Timeline-Scalability/
+openconnect	Open Connect Overview	Netflix	2021	Netflix	https://openconnect.netflix.com/Open-Connect-Overview.pdf
+cf2019	Details of the Cloudflare outage on July 2, 2019	John Graham-Cumming	2019	Cloudflare blog	https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/
+gitlab	Postmortem of database outage of January 31	GitLab	2017	GitLab blog	https://about.gitlab.com/blog/postmortem-of-database-outage-of-january-31/
+github2018	October 21 post-incident analysis	Jason Warner, GitHub	2018	GitHub blog	https://github.blog/news-insights/company-news/oct21-post-incident-analysis/
+fb2021	More details about the October 4 outage	Santosh Janardhan, Meta	2021	Engineering at Meta	https://engineering.fb.com/2021/10/05/networking-traffic/outage-details/
+roblox	Roblox Return to Service 10/28-10/31 2021	Daniel Sturman et al.	2022	Roblox blog	https://about.roblox.com/newsroom/2022/01/roblox-return-to-service-10-28-10-31-2021
+kinesis	Summary of the Amazon Kinesis Event in the Northern Virginia Region	AWS	2020	AWS	https://aws.amazon.com/message/11201/
+s32017	Summary of the Amazon S3 Service Disruption in the Northern Virginia Region	AWS	2017	AWS	https://aws.amazon.com/message/41926/
+ddb2025	Summary of the Amazon DynamoDB Service Disruption in Northern Virginia	AWS	2025	AWS	https://aws.amazon.com/message/101925/
+slack2021	Slack's Outage on January 4th 2021	Laura Nolan, Slack	2021	Slack Engineering	https://slack.engineering/slacks-outage-on-january-4th-2021/
+awstimeouts	Timeouts, retries, and backoff with jitter	Marc Brooker	2019	Amazon Builders' Library	https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/
+jitter	Exponential Backoff And Jitter	Marc Brooker	2015	AWS Architecture Blog	https://aws.amazon.com/blogs/architecture/exponential-backoff-and-jitter/
+shuffle	Workload isolation using shuffle-sharding	Colm MacCárthaigh	2019	Amazon Builders' Library	https://aws.amazon.com/builders-library/workload-isolation-using-shuffle-sharding/
+sre	Site Reliability Engineering	Beyer, Jones, Petoff, Murphy (eds.)	2016	Google / O'Reilly	https://sre.google/sre-book/table-of-contents/
+sreslo	Service Level Objectives (SRE book, chapter 4)	Jones, Wilkes, Murphy	2016	Google / O'Reilly	https://sre.google/sre-book/service-level-objectives/
+srecascade	Addressing Cascading Failures (SRE book, chapter 22)	Mike Ulrich	2016	Google / O'Reilly	https://sre.google/sre-book/addressing-cascading-failures/
+burnrate	Alerting on SLOs (SRE workbook, chapter 5)	Thurgood et al.	2018	Google / O'Reilly	https://sre.google/workbook/alerting-on-slos/
+fencing	How to do distributed locking	Martin Kleppmann	2016	martin.kleppmann.com	https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html
+jepsen	Consistency Models	Kyle Kingsbury	2016	Jepsen	https://jepsen.io/consistency
+pgmvcc	PostgreSQL documentation: Concurrency Control	PostgreSQL Global Development Group	2025	PostgreSQL	https://www.postgresql.org/docs/current/mvcc.html
+pgwal	PostgreSQL documentation: Write-Ahead Logging	PostgreSQL Global Development Group	2025	PostgreSQL	https://www.postgresql.org/docs/current/wal-intro.html
+http9110	RFC 9110: HTTP Semantics	Fielding, Nottingham, Reschke	2022	IETF	https://www.rfc-editor.org/rfc/rfc9110.html
+tcp9293	RFC 9293: Transmission Control Protocol	W. Eddy (ed.)	2022	IETF	https://www.rfc-editor.org/rfc/rfc9293.html
+tls8446	RFC 8446: TLS 1.3	E. Rescorla	2018	IETF	https://www.rfc-editor.org/rfc/rfc8446.html
+quic9000	RFC 9000: QUIC	Iyengar, Thomson (eds.)	2021	IETF	https://www.rfc-editor.org/rfc/rfc9000.html
+dns1034	RFC 1034: Domain Names, Concepts and Facilities	P. Mockapetris	1987	IETF	https://www.rfc-editor.org/rfc/rfc1034.html
+cache9111	RFC 9111: HTTP Caching	Fielding, Nottingham, Reschke	2022	IETF	https://www.rfc-editor.org/rfc/rfc9111.html
+covise	Covise: README and docs	Omdeep Borkar	2026	GitHub	https://github.com/Omdeepb69/CoVise
+covisetut	Covise tutorial: a link shortener, end to end	Omdeep Borkar	2026	GitHub	https://github.com/Omdeepb69/CoVise/blob/main/docs/tutorial.md
+bloom	Space/Time Trade-offs in Hash Coding with Allowable Errors	Burton H. Bloom	1970	CACM	https://dl.acm.org/doi/10.1145/362686.362692
+sagas	Sagas	Hector Garcia-Molina, Kenneth Salem	1987	SIGMOD	https://www.cs.cornell.edu/andru/cs711/2002fa/reading/sagas.pdf
+latency	Numbers Every Programmer Should Know	Colin Scott (after Jeff Dean)	2012	UC Berkeley	https://colin-scott.github.io/personal_website/research/interactive_latency.html
+netflixchaos	Principles of Chaos Engineering	Community	2019	principlesofchaos.org	https://principlesofchaos.org/

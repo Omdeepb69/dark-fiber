@@ -1,0 +1,445 @@
+=== lesson btree
+title: One row in a billion
+strand: 4
+min: 9
+teaches: btree, index
+goal: Understand why a lookup in a huge table takes four steps.
+---
+A table has a billion rows. You ask for one by its id, and the answer comes back in under a millisecond. The database did not search. It walked down a tree.
+
+A **B-tree** page holds sorted keys, and between them, pointers to further pages. Start at the root. Find where your key would sit. Follow the pointer. Repeat until you reach a leaf.
+
+::num unit=levels tol=0.01 concept=btree
+Each page holds about 300 keys. How many levels does the tree need for a billion rows?
+= 4
+300 × 300 × 300 is 27 million, which is too few. One more level gives 8 billion. So 4. The top two levels are nearly always in memory, so a lookup reads the disk once or twice.
+::
+
+::sim btree
+
+When a page fills, it splits in two and passes one key up. If the parent is full, it splits as well. The tree grows at the *root*, so every leaf is always at the same depth. That is why it never gets lopsided, whatever order the keys come in.
+
+## An index is another tree
+
+The table itself may be stored in any order. An **index** is a separate, sorted copy of one or more columns, with pointers to the rows. Reads that match its order become fast. Every insert must now also find its place in that tree, and in every other index you have.
+
+::ask index
+You have an index on `(country, city)`. Which queries can use it well?
++ `WHERE country = 'NO' AND city = 'Oslo'` :: Both columns, in order.
++ `WHERE country = 'NO'` :: The front of the index is enough, as in a phone book sorted by last name.
+- `WHERE city = 'Oslo'`, since the index contains the city :: Oslos are scattered through every country's section. The database would have to look everywhere.
++ `WHERE country = 'NO' ORDER BY city` :: Within one country the cities already lie in order, so there is nothing to sort.
+::
+
+::ask index
+A column `is_active` is true for 97% of the rows. You add an index and query for `is_active = true`. The database ignores the index. Is it wrong?
+- Yes. An index is there to be used, and a hint in the query should force the database to do it :: Forcing it would make the query slower.
++ No. Fetching 97% of the rows one by one through an index is slower than reading the table from start to end :: An index pays when it leaves out most of the table. For the 3%, `WHERE is_active = false`, it would be used.
+- Yes, because columns with only two values cannot be indexed, and it should have told you so :: They can.
+::
+
+::code sql
+-- An index only for the rows you actually look for
+CREATE INDEX open_orders ON orders (created_at) WHERE status = 'open';
+::
+
+::note heuristic
+Index what you filter, join and sort by. Put equality columns first and the range column last. Then look for indexes that nobody reads: each one slows every write.
+::
+
+::task btree-search
+
+::card btree
+Why do four levels suffice for billions of rows?
+= Each page holds hundreds of keys, so each level multiplies the reach by hundreds.
+::
+::card index
+An index on (a, b): which filter cannot use it well?
+= A filter on b alone. It is sorted by a first.
+::
+::card index
+What does each additional index cost?
+= Every insert, and many updates, must change it too. It also takes memory and disk.
+::
+
+=== lesson wal
+title: Promises that survive a power cut
+strand: 4
+min: 9
+teaches: wal, durability
+goal: See how a database can be fast and still keep its word.
+---
+A transfer changes two pages, one for each account. Pages are written to the disk one at a time. Between the two, the power fails. One account has paid and the other has not received.
+
+You could flush both pages before saying “done”, but they lie in different places, and there is still a moment in between.
+
+::ask wal
+What if the database first writes down what it is about to do?
+- It does not help. The note could be lost too :: Then nothing had started, which is fine.
++ After a crash it can read the note and finish the job :: The note is one short write at the end of a file. Once it is on the disk, the outcome is decided, whatever state the pages are in.
+- It doubles the writes, so it is slower :: It does add writes. But one sequential write now replaces several random ones before the user gets an answer.
+::
+
+This is **write-ahead logging** {aries}. The rule is in the name: the log record reaches the disk *before* the page it describes. And a transaction counts as committed when its commit record is on the disk, not when its pages are.
+
+::sim wal
+
+After a crash, recovery reads the log from the last **checkpoint**. It repeats every change that may be missing from the pages. Then it undoes the changes of transactions that never committed, in databases that let such pages reach the disk early. PostgreSQL does not need the second part: it keeps old row versions and simply ignores the ones that never committed {pgwal}.
+
+::ask wal
+A database takes checkpoints rarely, to save disk work. What is the price?
++ Recovery after a crash takes longer :: More log has to be replayed.
+- Committed data may be lost :: No. The log has it, however old the pages are.
+- Reads return old data :: Reads look at memory, where the pages are current.
+::
+
+## The log has other readers
+
+A log that contains every change in order is useful beyond crashes. Send it to a second machine and you have a **replica**. Keep it with an old backup and you can restore any moment in between. Read it as a stream of events and you have **change data capture**. Many good designs begin with someone noticing that the log is the real database and the tables are a view of it.
+
+::note principle
+Durable has degrees. After an fsync you survive a crash. After a copy to another machine you survive a dead disk. After a copy in another region you survive a fire. Each step costs latency. Decide which one a “yes” to the user means.
+::
+
+::task wal-recovery
+
+::card wal
+What is the rule of write-ahead logging?
+= The log record must be on the disk before the changed page is. A commit is confirmed when its log record is on the disk.
+::
+::card wal
+What do you pay for taking checkpoints rarely?
+= A longer recovery, since more log must be replayed. No data is lost.
+::
+::card durability
+A disk dies five minutes after a confirmed commit. Does the fsync help?
+= No. fsync survives a crash of the machine. A dead disk needs a copy elsewhere.
+::
+
+=== lesson lsm
+title: Write now, tidy up later
+strand: 4
+min: 10
+teaches: lsm, compaction, amplification, bloom-filter
+goal: Know what you pay for cheap writes.
+---
+You store sensor readings, 200,000 a second, with keys in random order. A B-tree would have to find a different page for nearly every one, read it, change it and write it back.
+
+::ask lsm
+What could you do instead?
+- Buy more and faster disks, and spread the pages over them so that they share the work :: The work per write stays the same.
+- Drop the ordering and simply append every write at the end, since nobody needs it :: Then finding a key means reading everything.
++ Collect writes in memory, sorted, and write them out as one ordered file when there are enough :: Two hundred thousand random writes become one long sequential one. You have just invented the **log-structured merge tree** {lsm}.
+::
+
+The recipe: a write goes to a log for safety and into a sorted table in memory, the **memtable**. When that fills, it is written to disk as a sorted file which never changes again. A deletion is a write too, a marker called a **tombstone**.
+
+::sim lsm
+
+Reading is where the bill arrives. A key may be in memory, or in the newest file, or in an old one. So two helpers appear.
+
+**Compaction** merges files in the background, dropping old versions. And each file carries a **Bloom filter**, a small bit array that can say “this key is certainly not in here” {bloom}. Most files are skipped without a disk read.
+
+::num unit=% tol=0.35 concept=bloom-filter
+A Bloom filter has 10 bits per key and 7 hash functions. About what percentage of absent keys does it wrongly let through?
+= 0.8
+About 0.8%. (1 − e^(−7/10))^7 = 0.008. So with ten files, asking for a missing key costs about 0.08 wasted reads instead of ten.
+::
+
+## You may keep two of three
+
+::table
+| B-tree | LSM, leveled | LSM, tiered
+writes to disk per write | medium, whole pages | high, merged again and again | low
+places to look | one | a few | many
+wasted space | some, in half-full pages | little | a lot, before merges
+::
+
+These are **write, read and space amplification**. Making one smaller makes another larger. No setting wins everywhere, so the question is always: what does this workload do most?
+
+::ask compaction
+Writes to an LSM store have been arriving faster than compaction can merge them for an hour. What do users notice?
+- Nothing. Writes are cheap :: Writes are fine, for now.
++ Reads get slower and slower :: Every read has more files to check. Discord described exactly this with Cassandra: a hot partition falls behind on compaction, reads slow down, and queues build up {discord}.
+- Data is lost :: No, just harder to find.
+::
+
+::note covise
+Covise's Cassandra block is an LSM store. Postgres and MySQL are B-tree databases. The Learn tab says so in terms of what you may ask of them.
+::
+
+::task lsm-store
+::task bloom
+
+::card lsm
+Why are writes cheap in an LSM tree?
+= They go to a log and a sorted table in memory, and reach disk later as one sequential file.
+::
+::card compaction
+What happens to reads when compaction falls behind?
+= They slow down, since each must check more and more files.
+::
+::card bloom-filter
+A Bloom filter says yes. A Bloom filter says no. What do you know?
+= Yes means probably. No means certainly not.
+::
+::card amplification
+Name the three amplifications of a storage engine.
+= Write, read and space. Lowering one usually raises another.
+::
+
+=== lesson transactions
+title: Two people, one row
+strand: 4
+min: 11
+teaches: acid, mvcc, isolation
+goal: Predict what two transactions can do to each other.
+---
+Two doctors are on call, and the rule says at least one must stay. Both feel ill. Both open the app at the same moment, each sees “2 on call”, and each presses *leave*. The code checked the rule. The rule is broken.
+
+Every line was correct. The trouble is in the overlap, and databases have names for the ways overlaps go wrong.
+
+::sim isolation
+
+## Versions instead of locks
+
+A simple way to prevent interference is to lock everything you read. Then a long report stops all writers. Most databases do something kinder. An update does not overwrite a row. It writes a **new version** and leaves the old one for those who started earlier. Readers see a consistent past, and nobody waits. This is **multi-version concurrency control** {pgmvcc}.
+
+::ask mvcc
+A colleague leaves a transaction open over lunch in a busy PostgreSQL database. It only did one SELECT. What is the harm?
+- None. A SELECT changes nothing, so it cannot get in anybody's way :: It holds something back, though.
++ Old row versions pile up, because this transaction might still need them :: Cleanup may not remove anything newer than the oldest open snapshot. Tables and indexes swell and everything slows down.
+- Other users are locked out of the rows that it has read :: Readers do not block writers here.
+::
+
+## The four levels, briefly
+
+**Read committed**, PostgreSQL's default, shows each *statement* the latest committed data, so two reads in one transaction may differ. **Repeatable read** gives the whole transaction one snapshot. **Serializable** guarantees that the outcome equals some order of running them one at a time, and aborts a transaction when it cannot.
+
+::ask isolation
+The doctors' case is called **write skew**. Why does a snapshot not catch it?
+- Snapshots are out of date, so each doctor saw an old state of the other's row :: They are, but that alone would be caught if both wrote the same row.
++ Each transaction changed a different row, so there is no conflict to see :: They read the same facts and wrote to different places. Only serializable, or a lock on what you *read*, notices.
+- The rule was only written in the program, not in the database :: True, and even so the reads and writes are the same.
+::
+
+::code sql
+-- Three ways out
+SELECT * FROM doctors WHERE on_call FOR UPDATE;      -- lock what the decision rests on
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;        -- let the database find it; be ready to retry
+UPDATE stock SET n = n - 1 WHERE id = 7 AND n > 0;   -- put the check inside the write
+::
+
+The third is the one to look for first. One statement is atomic, needs no extra lock and no second trip.
+
+::ask isolation
+You use serializable everywhere. What must your code now be ready for?
++ Transactions that fail through no fault of theirs and must run again :: The database picks a loser. If your code does not retry, users see errors.
+- Data loss, if the machine crashes in the middle of a transaction :: That has to do with durability.
+- Dirty reads, now and then, under very heavy load :: The strictest level allows none.
+::
+
+::note debate
+Names do not travel well. “Repeatable read” means different things in different products, and some vendors' “serializable” has been snapshot isolation. Read the manual for your database, or the Jepsen reports, which test such claims {jepsen}.
+::
+
+::task mvcc
+
+::card isolation
+What is write skew?
+= Two transactions read the same facts, write different rows, and together break a rule each had checked. Snapshots do not catch it.
+::
+::card mvcc
+Why is a long-open transaction harmful even if it only reads?
+= Old row versions it might need cannot be cleaned up, so tables and indexes bloat.
+::
+::card isolation
+What must you do when you use serializable isolation?
+= Retry transactions that the database aborts.
+::
+::card acid
+“Check the stock, then decrease it” in two steps. What is the simplest safe form?
+= One statement: `UPDATE … SET n = n - 1 WHERE id = ? AND n > 0`, then look at the row count.
+::
+
+=== lesson plans
+title: Ask the planner
+strand: 4
+min: 9
+teaches: query-plan, join, n-plus-one
+goal: Find out why a query is slow instead of guessing.
+---
+You say *what* you want. The database decides *how*. For a join of five tables there are thousands of ways, and it picks one from statistics about your data. Usually well. When a query is suddenly slow, begin by asking what it chose.
+
+::code sql
+EXPLAIN ANALYZE
+SELECT o.id FROM orders o JOIN customers c ON c.id = o.customer_id WHERE c.country = 'NO';
+
+Nested Loop  (cost=0.4..812 rows=12) (actual time=0.05..2140 rows=48210 loops=1)
+  -> Seq Scan on customers c   (rows=3)  (actual rows=9642 loops=1)
+       Filter: (country = 'NO')
+  -> Index Scan on orders o    (rows=4)  (actual rows=5 loops=9642)
+::
+
+::ask query-plan
+What is the first thing wrong here?
+- The nested loop: a hash join would have been right from the start :: It would be the best choice for 3 customers.
++ The guess: it expected 3 customers and found 9,642 :: Everything after that followed from a wrong estimate. The statistics are old, or the values are more uneven than it believes.
+- The index scan, which is slower than reading the table :: It is quick each time. It simply runs 9,642 times.
+::
+
+Read a plan from the inside out, and compare **expected rows** with **actual rows**. The first place where they differ widely is usually where the trouble starts. Here, `ANALYZE customers` may be the whole repair.
+
+## Three ways to join
+
+A **nested loop** takes each row on one side and looks up its partners. It suits a few rows and an index. A **hash join** loads the smaller side into a hash table and streams the larger one past. It suits large sets. A **merge join** walks two sorted lists side by side.
+
+## The one you write yourself
+
+::code python
+posts = db.query("SELECT * FROM posts ORDER BY id DESC LIMIT 50")
+for p in posts:
+    p.author = db.query("SELECT * FROM users WHERE id = ?", p.author_id)
+::
+
+::num unit=ms tol=0.15 concept=n-plus-one
+Each query takes 0.3 ms in the database, plus 0.7 ms on the network and back. How many milliseconds does this page spend on queries?
+= 51
+51 queries × 1 ms = 51 ms, of which the database worked for 15. With `WHERE id IN (…)` or a join it is 2 queries and about 2 ms.
+::
+
+This is the **N+1 problem**. No single query is slow, so the slow-query log stays empty. A trace shows it at a glance: a comb of fifty identical short calls.
+
+::note covise
+In the live view, open a slow request. A long row of equal little `api → db` spans is an N+1. On the diagram it shows as well: the line to the database carries many times the rate of the line into the service.
+::
+
+::card query-plan
+What do you compare first in EXPLAIN ANALYZE?
+= Expected with actual row counts. The first large difference is usually where the plan went wrong.
+::
+::card n-plus-one
+Why does the slow-query log not show an N+1 problem?
+= Each query is fast. There are only far too many of them, each paying a round trip.
+::
+::card join
+When does a planner prefer a hash join to a nested loop?
+= When both sides are large. A nested loop suits a few rows with an index on the other side.
+::
+
+=== lesson modeling
+title: Which database?
+strand: 4
+min: 10
+teaches: data-modeling
+goal: Choose storage from the questions you ask, not from fashion.
+---
+“SQL or NoSQL?” is the wrong first question. Try these: *What will you ask of the data? Which rules must never break? How much is written, and how old may an answer be?*
+
+::ask data-modeling
+A shop has products, customers, orders and payments. People will ask questions nobody has thought of yet, and money is involved. Start with…
++ A relational database such as PostgreSQL :: Constraints and transactions guard the rules, and joins answer questions you did not plan for. It will carry you much further than most people expect.
+- A document database, because products have varying attributes :: True of products. PostgreSQL has a JSON type for that part, and the orders still want transactions.
+- A wide-column store, to be ready for scale :: You would give up joins and flexible queries now for a size you may never have.
+::
+
+Then look at the parts that are unlike the rest:
+
+::table
+shape of the need | a good fit | what you give up
+Rules, joins, unplanned questions | PostgreSQL, MySQL | easy spreading over many machines
+One thing read and saved whole | MongoDB | joins and rules across documents
+Enormous writes, always asked by the same key | Cassandra | any question you did not design for
+Lookups by key in under a millisecond | Redis | durability by default, size beyond memory
+Words, relevance, filters | Elasticsearch | being the source of truth
+“Similar to this” | Qdrant, or pgvector | exactness
+Big files | object storage | changing a part of a file
+::
+
+## Turn the question around
+
+In a relational design you describe the *things* and later ask anything. In Cassandra or DynamoDB you start from the *queries* and store the data once for each of them.
+
+::ask data-modeling
+Chat messages in Cassandra. The only screen shows the latest messages of one channel. Which key?
+- `message_id`, so that everything spreads evenly :: It spreads well, but one channel's messages lie all over the cluster.
+- `channel_id`, sorted by time, newest first :: Close. A busy channel's partition grows for ever.
++ `(channel_id, month)`, sorted by time, newest first :: One partition answers the screen, and no partition grows without end. Discord does this with a fixed time window that it calls a bucket {discord}.
+::
+
+## Each extra database is a second truth
+
+The moment products live in PostgreSQL *and* in Elasticsearch, somebody has to keep them the same through crashes and deployments. That cost is real, and you meet it in [the dual-write lesson](doc:outbox).
+
+::note heuristic
+Start with one relational database. Add another when you can name the query it cannot serve, with numbers. Many large companies run on fewer kinds of database than their blog posts suggest.
+::
+
+::card data-modeling
+What are the first questions when choosing a database?
+= What will be asked of the data, which rules must hold, how much is written, and how old an answer may be.
+::
+::card data-modeling
+Relational and wide-column design start from opposite ends. Which?
+= Relational: from the things, then ask anything. Wide-column: from the known queries, storing data once for each.
+::
+
+=== lesson search
+title: Words and meanings
+strand: 4
+min: 9
+teaches: inverted-index, vector-index
+goal: Find documents by what they contain, then by what they mean.
+---
+`WHERE text LIKE '%serendipity%'` reads every row. A B-tree cannot help: it sorts by the *beginning* of a text. Turn the book round instead. For each word, keep the list of pages where it occurs.
+
+::code text
+fiber     → 3, 17, 42, 88
+dark      → 17, 42, 105
+“dark fiber” = the documents in both lists: 17, 42
+::
+
+That is an **inverted index**. Lists are sorted, so intersecting them is quick. For ranking, engines commonly use **BM25**: a word counts more if it is rare overall and frequent here, with less and less extra credit for each repetition.
+
+::ask inverted-index
+You add a document to Elasticsearch and search for it 100 ms later. It is not found. Is something broken?
+- Yes. The write was accepted and then lost before it reached the index, so it must be sent again :: They were accepted.
++ No. New documents become searchable at the next refresh, by default about once a second :: The index is built from immutable segments, as in an LSM tree. Making a new one for each document would be far too much work.
+- Yes, the cluster is overloaded and far behind with its indexing :: Possibly, but this happens on an idle one too.
+::
+
+So a search engine is near-real-time, and usually a *copy* of data that lives elsewhere. Do not make it the only place your orders exist.
+
+## Near in meaning
+
+“Cheap flights” and “low-cost airfare” share no word. An embedding model turns each text into a list of numbers, so that similar meanings lie close together. Searching means finding the nearest points.
+
+::num unit="million operations" tol=0.1 concept=vector-index
+Ten million items, each a vector of 768 numbers. How many million multiplications does one exact search take?
+= 7680
+10 million × 768 = 7.68 billion, for one query. It is possible, and far too much for a thousand queries a second.
+::
+
+So nobody looks at everything. **HNSW**, a common index, links each point to some neighbours and adds sparse upper layers for long jumps. You hop towards the query and stop when no neighbour is closer. You may miss the true nearest. How often you find it is called **recall**, and you buy more of it with time.
+
+::ask vector-index
+Which search serves “error E1047 on pump model X200” better?
++ Words :: Exact codes mean little to an embedding, and everything to an inverted index.
+- Vectors, as they understand what is meant :: They bring back texts about pumps and errors in general.
++ Both, with the results merged :: That is why hybrid search is common in practice.
+::
+
+::task inverted-index
+
+::card inverted-index
+What does an inverted index map?
+= Each word to the list of documents that contain it.
+::
+::card vector-index
+What do approximate vector indexes give up, and for what?
+= A little recall, meaning they sometimes miss a true neighbour, for a very large gain in speed.
+::
+::card inverted-index
+Why is a new document not searchable at once in Elasticsearch?
+= It becomes visible at the next refresh, by default about every second.
+::

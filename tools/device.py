@@ -1,0 +1,88 @@
+#!/usr/bin/env python3
+"""Uses the installed app on an emulator or phone as a person would: reads the screen, taps, turns it, comes back.
+
+    adb install app-release.apk && python3 tools/device.py out
+
+Fails when something that should be on the screen is not, or when the app crashes. Erases the app's progress first.
+"""
+import os, re, subprocess, sys, time
+import xml.etree.ElementTree as ET
+
+APP, OUT = "dev.darkfiber", sys.argv[1]
+os.makedirs(OUT, exist_ok=True)
+count = 0
+
+
+def adb(*a, binary=False):
+    r = subprocess.run(["adb", *a], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+    return r.stdout if binary else r.stdout.decode(errors="replace")
+
+
+def sh(cmd): return adb("shell", cmd)
+
+
+def nodes():
+    for _ in range(8):
+        sh("rm -f /sdcard/w.xml; uiautomator dump /sdcard/w.xml")
+        x = adb("exec-out", "cat", "/sdcard/w.xml")
+        if x.startswith("<?xml"):
+            return [(e.get("text") or e.get("content-desc") or "", tuple(map(int, re.findall(r"-?\d+", e.get("bounds"))))) for e in ET.fromstring(x[:x.rindex(">") + 1]).iter("node")]
+        time.sleep(1)
+    raise SystemExit("the screen cannot be read")
+
+
+def find(text, wait=20, need=True):
+    end = time.time() + wait
+    while True:
+        n = nodes()
+        hit = [b for t, b in n if t == text] or [b for t, b in n if text in t]
+        hit = [b for b in hit if b[3] > b[1] and b[2] > b[0]]
+        if hit: return hit[0]
+        if time.time() > end:
+            if not need: return None
+            picture("missing"); crash()
+            # A system dialog over the app is worth knowing about.
+            raise SystemExit(f"not on the screen: {text!r}\nthere is: {[t for t, _ in n if t][:40]}")
+        time.sleep(.7)
+
+
+def tap(text, **k):
+    a = find(text, **k); sh(f"input tap {(a[0] + a[2]) // 2} {(a[1] + a[3]) // 2}"); time.sleep(1)
+
+
+def picture(name):
+    global count; count += 1
+    open(f"{OUT}/{count:02d}-{name}.png", "wb").write(adb("exec-out", "screencap", "-p", binary=True)); print(f"{count:02d} {name}", flush=True)
+
+
+def crash():
+    log = adb("logcat", "-d", "-b", "crash")
+    if APP in log: open(f"{OUT}/crash.txt", "w").write(log); print(log[-6000:]); raise SystemExit("the app crashed")
+
+
+def launch(): sh(f"am start -W -n {APP}/.MainActivity"); time.sleep(3)
+
+
+adb("logcat", "-b", "crash", "-c"); sh(f"pm clear {APP}"); launch()
+find("Start from the beginning", wait=60); picture("welcome")
+tap("Start from the beginning")
+if find("If you have", wait=4, need=False): tap("Start")
+find("Everything waits for memory"); picture("lesson")
+for _ in range(4):   # large text pushes the answers below the edge
+    if find("Two to three years", wait=1, need=False) and find("Commit", wait=1, need=False): break
+    w, h = map(int, re.findall(r"(\d+)x(\d+)", sh("wm size"))[-1]); sh(f"input swipe {w // 2} {h * 3 // 4} {w // 2} {h // 2} 400"); time.sleep(1)
+tap("Two to three years"); tap("Commit"); find("80 million nanoseconds"); picture("answered")
+
+sh(f"am force-stop {APP}"); launch(); find("Continue"); picture("progress-kept")
+for tab, there in ("Cable", "lessons lit"), ("Papers", "38 papers"), ("Defend", "Interviews"), ("Lab", "Open the bench"):
+    tap(tab); find(there); picture(tab.lower())
+tap("Python pad"); find("Run"); tap("Run"); find("63% of requests"); picture("python")
+sh("input keyevent 4"); time.sleep(1)
+tap("Open the bench"); find("Requests per second"); tap("Run"); time.sleep(8); picture("bench")
+sh("settings put system accelerometer_rotation 0; settings put system user_rotation 1"); time.sleep(3); picture("bench-landscape")
+sh("settings put system user_rotation 0"); time.sleep(2); crash()
+
+m = sh(f"monkey -p {APP} -s 12 --throttle 60 --pct-syskeys 0 --pct-appswitch 0 --pct-majornav 5 -v 4000 2>&1")
+open(f"{OUT}/monkey.txt", "w").write(m); picture("after-monkey"); crash()
+if "Events injected: 4000" not in m or "ANR in" in m or "CRASH" in m: print(m[-3000:]); raise SystemExit("random taps stopped the app")
+launch(); find("Now"); crash(); print("everything held")

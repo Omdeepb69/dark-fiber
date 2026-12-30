@@ -1,0 +1,422 @@
+=== lesson clocks
+title: What time is it, really?
+strand: 10
+min: 10
+teaches: clocks, happens-before, vector-clock
+goal: Order events without trusting a clock.
+---
+Two people edit a document at the same moment, on two servers. You keep the edit with the later timestamp. Server B's clock runs 200 ms fast. From now on B's users win against everyone else, by up to a fifth of a second, and nobody will ever report it as a bug.
+
+::ask clocks
+Which of these really happens to clocks on servers?
++ They drift apart by some milliseconds a day, or far more :: Quartz is a cheap crystal that cares about temperature.
++ They jump backwards when they are corrected :: So a duration measured with the wall clock can be negative. Use the monotonic clock for durations.
++ Two machines synchronised over the internet differ by tens of milliseconds :: On a good local network it is less. It is never zero.
+::
+
+::seq A, B, C
+# Which came first?
+A -> A: write x = 1
+A -> B: x is 1
+B -> B: write y = 2
+C -> C: write z = 3 | No message connects C with the others.
+B -> C: y is 2
+::
+
+A's write came before B's: B had heard of it. But C's write? Nobody can say, and it does not matter, because neither could have influenced the other. That is Leslie Lamport's insight from 1978 {lamport78}. Forget the clock on the wall. What counts is **what could have caused what**.
+
+Event *a* **happens before** *b* if they are on the same machine in that order, or if *a* sent the message that *b* received, or by a chain of such steps. Everything else is **concurrent**.
+
+## Counting instead of looking at a clock
+
+Each machine keeps a counter. Add one at every event. Send it with every message. On receipt, take the larger of the two and add one. If *a* happened before *b*, then *a*'s number is smaller. That is a **Lamport clock**.
+
+::ask vector-clock
+The event at A has Lamport number 3, the one at B has 5. Did A's happen first?
+- Yes. Smaller is earlier :: The rule only works the other way round.
++ Not necessarily :: They may be concurrent. Cause implies a smaller number. A smaller number does not imply cause.
+- No, B was first :: Impossible to say.
+::
+
+To see concurrency, keep one counter for *each* machine: a **vector clock**. If every count in one vector is at most that in the other, it came before. If each is ahead somewhere, they are concurrent, and you have found a real conflict.
+
+::sim clocks
+
+::task lamport
+::task vector-clock
+
+::card clocks
+Why is “the latest timestamp wins” risky across machines?
+= Clocks differ and jump. Edits can be dropped silently because of a fast clock.
+::
+::card happens-before
+When does a happen before b?
+= Same machine and earlier, or a sent the message b received, or a chain of these.
+::
+::card vector-clock
+What can a vector clock tell you that a Lamport clock cannot?
+= That two events were concurrent.
+::
+
+=== lesson consistency
+title: What may a read return?
+strand: 10
+min: 10
+teaches: linearizability, consistency-models
+goal: Name the promise you need, and pay for no more than that.
+---
+You tell a friend on the phone: “Our team won, look at the site!” They open it. “It says the match is still on.” You had already seen the result. You saw the future, or they saw the past.
+
+::ask linearizability
+Which promise was broken?
+- That data which has been confirmed is never lost again :: Nothing was lost.
++ That the system behaves as though there were a single copy :: Once one person has seen the new value, everyone who looks *afterwards* must see it too. That is **linearizability**.
+- That every read is answered fast, wherever the reader is :: It was fast and old.
+::
+
+Linearizable means: every operation seems to take effect at one instant between its start and its end, and all agree on the order. It is what you intuitively expect, and it costs a trip to other machines.
+
+Below it is a whole staircase:
+
+::table
+promise | in words | enough for
+linearizable | as if there were one copy | locks, unique names, “the last ticket”
+causal | nobody sees an answer before its question | comments, chats
+read your writes | *you* see what you did | profiles, settings
+eventual | if writing stops, copies agree some day | counters, likes, recommendations
+::
+
+::ask consistency-models
+Match the promise. A comment thread shows a reply before the comment it answers. Which is the weakest promise that would prevent this?
+- Read your writes :: It protects the author, not the other readers.
++ Causal :: The reply was caused by the comment. Nobody may see the effect without the cause.
+- Linearizable :: It would do, and it is more than needed. Causal can be kept even while the network is split.
+::
+
+“Eventual” deserves suspicion. It gives no date, and it does not say *which* value the copies agree on. Ask the vendor: how far behind, usually and at worst? And who wins a conflict?
+
+## Not the same as isolation
+
+**Isolation** is about *transactions* overlapping, usually in one database. **Consistency** in this sense is about *copies* of the data. A system may have one without the other. Both at once is called strict serializability, and Spanner offers it {spanner}.
+
+::write
+You run a site for concert tickets. For each, name the weakest promise that will do: the seat you are buying, the number of seats left shown in the list, your own order after paying, the band's description.
+- The seat: linearizable, or a transaction in one place. Two people must never get it
+- The number left: eventual. It may be some seconds old, as the purchase checks it again
+- Your own order: read your writes
+- The description: eventual, minutes are fine
+::
+
+::card linearizability
+Define linearizability in one sentence.
+= Every operation appears to take effect at one instant between its start and end, as if there were a single copy.
+::
+::card consistency-models
+What does causal consistency promise?
+= Nobody sees an effect without its cause, such as a reply without its question.
+::
+::card consistency-models
+How do isolation and consistency differ?
+= Isolation is about overlapping transactions. Consistency is about copies agreeing.
+::
+
+=== lesson cap
+title: When the line is cut
+strand: 10
+min: 8
+teaches: cap
+goal: Use CAP for what it says, and not for more.
+---
+You have two data centres with a copy of the data in each. The link between them fails. Users are still talking to both.
+
+::ask cap
+Someone in the left one changes their address. Someone in the right one asks for it. What can the right side do?
++ Answer with what it has, which may be old :: It stays **available** and gives up on being linearizable.
++ Refuse to answer until the line is back :: It stays **consistent** and gives up on answering.
+- Ask the left side, as it must have the newer address :: The line is cut.
+- Work out the right answer from the history of changes :: From what?
+::
+
+There is no fourth way. That is the theorem Gilbert and Lynch proved in 2002, after a conjecture by Eric Brewer {cap}.
+
+It is often put as “choose two of three”, and that is misleading. You do not choose whether the network fails. It does. The choice is only: *when* it fails, do you refuse, or do you risk being wrong?
+
+::ask cap
+A database runs on a single machine. Is it CP or AP?
+- CP, since it always gives the right answer :: The theorem is about replicated data over a network that can split.
+- AP, as long as the machine is running :: As before.
++ Neither. The question makes no sense here :: Most uses of the label are like this. Even “MongoDB is CP” depends on settings, and on the kind of read.
+::
+
+The definitions are strict too. “Available” means that *every* node that is up answers *every* request. A system in which the majority side goes on and the minority refuses is not “available” in this sense, and serves nearly everyone perfectly well.
+
+## The part you feel every day
+
+Splits are rare. Distance is there all the time. Daniel Abadi's **PACELC** adds it: if there is a **P**artition, choose **A** or **C**. **E**lse, choose **L**atency or **C**onsistency {pacelc}.
+
+::num unit=ms tol=0.05 concept=cap
+Your copies are in Virginia, Ireland and Singapore. Every write must be confirmed by a majority. From Virginia, Ireland is 70 ms away and back, and Singapore 230. How long does a write take at least?
+= 70
+Two of three is a majority: Virginia itself and the nearer of the others. 70 ms, every time, on a day when nothing is broken. Without waiting it would be 1.
+::
+
+::note debate
+Does CAP help in practice? Many say it is a label that ends discussions which should have begun. More useful questions: which operations must never be wrong, what do users see during a split, and what do you pay on an ordinary day?
+::
+
+::card cap
+What does CAP really say?
+= When the network splits, a replicated system must either refuse some requests or risk returning old data.
+::
+::card cap
+What does PACELC add?
+= Without a split you still trade latency for consistency.
+::
+
+=== lesson quorums
+title: Ask enough of them
+strand: 10
+min: 8
+teaches: quorum
+goal: Make copies agree without asking all of them.
+---
+Three copies. If a write has to reach all three, one dead machine stops every write. If it needs to reach only one, a reader who asks another one sees nothing of it. Is there something in between?
+
+::ask quorum
+You write to 2 of 3 and read from 2 of 3. Why does the reader always find the newest value?
+- Because the third one gets the value a little later, in the background :: True, but that is not why.
++ Any two groups of 2 out of 3 share at least one machine :: That one has the newest value. The reader compares version numbers and takes the highest.
+- They do not always. It only works out that way most of the time :: With these numbers they must overlap.
+::
+
+::math
+R + W > N        every read meets the last write
+::
+
+::sim quorum
+
+Turn the knobs and you get different systems. *W = N, R = 1*: quick reads, fragile writes. *W = 1, R = 1*: fast and careless. With *N = 3, W = 2, R = 2* you survive one lost machine for both. Dynamo's paper calls (3, 2, 2) the common setting for its services {dynamo}.
+
+## What it does not give you
+
+::ask quorum
+R + W > N. Is the system now linearizable?
+- Yes, by the overlap :: Look at a write that is only half done.
++ Not by itself :: A write has reached 1 of 3. One reader happens to ask that machine and sees the new value. A later reader asks the other two and sees the *old* one. The world has gone backwards.
+- Only when all clocks agree :: Clocks make last-writer-wins worse, but this happens without them.
+::
+
+One cure: a reader who finds a newer value first writes it back to a majority, and then answers. Another: let a single leader decide on the order. That is where the next lesson goes.
+
+Some stores also accept writes on *other* machines when the right ones are down, and hand them over later. That is a **sloppy quorum**. Writes nearly always succeed, and the overlap no longer holds.
+
+::note covise
+Cassandra's connection on the bench has a consistency level. `QUORUM` for reads and writes is R + W > N. `ONE` is the fast and careless one.
+::
+
+::task quorum-read
+
+::card quorum
+Why does R + W > N give fresh reads?
+= Any read group and any write group share at least one replica, and that one has the newest version.
+::
+::card quorum
+N = 5. You want to survive two lost machines for both reads and writes. Choose W and R.
+= W = 3 and R = 3.
+::
+::card quorum
+Does R + W > N alone make a store linearizable?
+= No. A half-finished write can be seen by one reader and missed by the next.
+::
+
+=== lesson agreement
+title: Five machines, one decision
+strand: 10
+min: 12
+teaches: consensus, raft, state-machine
+goal: Follow an election and a commit, and see why a majority is enough.
+---
+A cluster needs exactly one leader. All machines are equal, messages get lost, any of them can die at any moment. Who decides who decides?
+
+**Consensus** means: they choose one value, it was proposed by somebody, and once chosen it never changes. It has a famous limit. In 1985 Fischer, Lynch and Paterson proved that no algorithm can *guarantee* to finish if messages may take arbitrarily long and even a single machine may crash {flp}.
+
+::ask consensus
+So how do real systems do it all the same?
+- They ignore the proof, and hope that it never happens in their own network :: The good ones do not.
++ They are always *safe*, and make progress whenever the network behaves for a while :: They never decide two things. They may take longer on a bad day. Timeouts, and some randomness, make “longer” very rare.
+- They use atomic clocks, so that all machines have the same time and can agree by it :: Some do, for other reasons.
+::
+
+## Raft
+
+Raft was designed to be understood {raft}. Time is divided into numbered **terms**, with at most one leader each.
+
+::seq S1, S2, S3
+# An election, then a write
+S1 -> S1: heard nothing for 200 ms; I stand, term 4 | Each waits a random time, so usually one is first.
+S1 -> S2: vote for me, term 4?
+S1 -> S3: vote for me, term 4?
+S2 -> S1: yes | One vote per term, first come first served.
+S1 -> S1: 2 of 3, I lead
+S1 -> S2: append “x = 1” at place 7
+S1 -> S3: append “x = 1” at place 7
+S3 -> S1: written | Now it is on 2 of 3: committed.
+S1 -> S2: 7 is committed
+S1 -> S3: 7 is committed
+::
+
+::sim raft
+
+Now cause trouble. Cut off the leader with one companion, and write to it. Its entries stay hollow, because it cannot reach a majority. The other three elect somebody else and go on. When the network heals, the old leader sees a higher term, steps down, and **throws its hollow entries away**. No one had been told that they were saved.
+
+::ask raft
+A candidate with an *older* log asks for votes. What happens?
+- It wins if it is quick :: Then committed entries could disappear.
++ Machines with a newer log refuse :: A committed entry is on a majority. A winner needs a majority. The two overlap, so at least one voter has the entry and refuses anyone who lacks it. The winner therefore has everything that was ever committed.
+- The older log is copied to all :: It would delete confirmed work.
+::
+
+::num unit=machines tol=0.001 concept=consensus
+How many machines do you need to survive the loss of two?
+= 5
+A majority has to remain: 2n + 1 for n losses. A sixth would not help. With six a majority is four, so you can still lose only two, and you wait for one more answer.
+::
+
+## What it is for
+
+Agree on *one log of commands*, let every machine apply them in order, and all have the same state. That is a **replicated state machine**: etcd, Consul, ZooKeeper's relatives, and the metadata of many databases. It is not for your page views. Every write waits for a majority, and one leader does all the work.
+
+::task raft-vote
+::task raft-commit
+
+::card consensus
+What does the FLP result say?
+= With unbounded delays and one possible crash, no algorithm can guarantee to reach consensus. Real ones stay safe always, and finish when the network behaves.
+::
+::card raft
+When is a Raft entry committed?
+= When the leader has stored it on a majority, and the entry is from the leader's own term.
+::
+::card raft
+Why can a new Raft leader not lack a committed entry?
+= It needs votes from a majority, which overlaps the majority holding the entry. Voters refuse a candidate whose log is behind.
+::
+::card state-machine
+What is a replicated state machine?
+= Machines that apply the same log of commands in the same order and so reach the same state.
+::
+
+=== lesson leases
+title: The lock that outlived its owner
+strand: 10
+min: 9
+teaches: lease
+goal: Use a distributed lock without corrupting your data.
+---
+Only one worker may write the nightly report. You put a lock in Redis. The worker crashes while holding it, and the report is never written again. So you give the lock an expiry of 30 seconds. That is a **lease**, and it seems to solve everything.
+
+::seq Worker 1, Lock, Storage, Worker 2
+# Two owners at once
+Worker 1 -> Lock: take it, 30 s
+Lock -> Worker 1: yours
+Worker 1 -> Worker 1: paused for 40 s | A garbage collection, a frozen virtual machine, a laptop lid.
+Lock -> Lock: 30 s are over
+Worker 2 -> Lock: take it, 30 s
+Lock -> Worker 2: yours
+Worker 2 -> Storage: write
+Worker 1 -> Storage: write | It does not know that it slept. It overwrites the work of worker 2.
+::
+
+::ask lease
+Which repair works?
+- The worker checks the clock again just before writing, and only writes if its lease still has some time left :: The pause can come between the check and the write.
+- A much longer lease, so that it outlasts any pause that could happen to a worker :: Makes it rarer, and a crash more costly.
++ The lock hands out a growing number, and the *storage* refuses any number lower than one it has seen :: That is a **fencing token**. Worker 1 comes with 33, the storage has already seen 34, and says no. The decision is made where the data is {fencing}.
+::
+
+Raft's terms are the same idea: an old leader with an old number is ignored. So are GFS's chunk versions, and a database's `UPDATE … WHERE version = 7`.
+
+::ask lease
+The storage is a third-party API which knows nothing of tokens. What now?
+- Nothing. A lock with a lease is safe enough if the times are chosen with care and tested :: It is what it was before: usually right.
++ Admit that the lock only saves duplicate *effort*, and make the operation safe to do twice :: An idempotency key with the third party does what the lock cannot.
+- Use five Redis servers instead of one, and take the lock on a majority of them :: It makes the lock more available. It does not wake up a sleeping worker.
+::
+
+::note debate
+Whether **Redlock**, Redis's algorithm over several servers, is safe was argued in public between Martin Kleppmann and Redis's author in 2016. Both pieces are worth reading. What both sides leave you with: if correctness depends on the lock, the resource must check.
+::
+
+::note principle
+Ask what the lock is for. **Efficiency**: two doing the same is a waste, so a simple lock is fine. **Correctness**: two doing the same is a disaster, so you need fencing, or a transaction, or a unique constraint, and then often no lock at all.
+::
+
+::task fencing
+
+::card lease
+Why does a lock with an expiry not guarantee a single owner?
+= The holder can be paused past the expiry and carry on without knowing.
+::
+::card lease
+What is a fencing token, and who checks it?
+= A number that grows with every grant of the lock. The storage checks it and refuses older ones.
+::
+
+=== lesson rumours
+title: Agreement without a meeting
+strand: 10
+min: 9
+teaches: gossip, crdt
+goal: See how far you get without consensus.
+---
+A thousand servers need to know who among them is alive. A central list would be a single point of failure, and a thousand servers asking a thousand servers is a million messages a second.
+
+::ask gossip
+Each server tells what it knows to 2 random others every second. How long until all 1,000 have heard a piece of news?
+- About 500 seconds :: It would be, if one person told all the others.
++ About 10 seconds :: The number who know roughly triples each second at first. The last few take a bit longer. It is the arithmetic of rumours, and of epidemics.
+- For ever, because it is random :: The chance that somebody is left out shrinks very fast.
+::
+
+::sim gossip
+
+Cassandra and Consul use gossip for membership. It costs each machine the same little bit however large the cluster is. It is *eventually* right, and that is enough for “who is there?”, though not for “who is the leader?”.
+
+## Merging without asking
+
+Two people work on a list while on a plane. Later both sync. Can you guarantee that the result is the same, whoever syncs first, and that nothing is lost?
+
+If merging gives the same result in any order, any grouping and any repetition, yes. Such data types are called **CRDTs** {crdt}.
+
+::sim crdt
+
+::ask crdt
+A shared counter, as a CRDT: why does each device keep *its own* count instead of one common number?
+- To save space, as small numbers need fewer bytes to send :: It takes more.
++ Two devices raising a common number from 7 to 8 would lose one of the two :: Separate counts can be merged by taking the larger for each device, however often and in whichever order you sync.
+- For privacy: nobody can see who has counted how much :: No.
+::
+
+::ask crdt
+Which rule can a CRDT *not* guard?
+- Everybody sees the same list in the end :: That is exactly what it does.
++ The account must never go below zero :: Two devices offline, each spending the last €20. Each looks right on its own. Such a rule needs agreement *before* the act.
+- No edit is ever lost :: A good design manages that.
+::
+
+Figma's multiplayer editing borrows from CRDTs and simplifies: there is a server in the middle after all, and it decides on the order {figma}. If you have a centre, use it.
+
+::task gcounter
+
+::card gossip
+How does the time for gossip to reach everyone grow with the number of machines?
+= Logarithmically. Doubling the machines adds about one round.
+::
+::card crdt
+What property must a CRDT's merge have?
+= The same result in any order, any grouping, and when repeated.
+::
+::card crdt
+What can CRDTs not enforce?
+= Rules that need agreement beforehand, such as a balance that must not go below zero.
+::

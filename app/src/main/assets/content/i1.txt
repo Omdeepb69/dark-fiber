@@ -1,0 +1,288 @@
+=== incident inc-cloudflare
+needs: rollouts
+title: Every processor at 100%, all over the world
+strand: 12
+level: 1
+min: 9
+teaches: rollout, incident-response
+goal: Find what went everywhere at once.
+---
+Tuesday, 2 July 2019, 13:42 UTC. You look after a network that carries a large part of the web. Three minutes from now, pages worldwide show “502 Bad Gateway”. Your first thought is an attack.
+
+::investigate
+Each look costs minutes, while half the web is down. What do you look at?
++ CPU, by region :: 2 :: 100% on every machine that handles web traffic. *All* regions, within the same minute.
+- Incoming traffic :: 3 :: It has *fallen*, by a lot. An attack would look different.
++ What has been released in the last quarter of an hour :: 2 :: 13:42: a new rule set for the web firewall. Released automatically, worldwide, within seconds.
++ What one machine is computing :: 4 :: Nearly all of its time in the regular expression engine of the firewall.
+- Disks and memory :: 3 :: Unremarkable.
+- The provider of the electricity :: 5 :: Has nothing to report.
+::
+
+::ask incident-response
+You suspect the firewall rules. What do you do first?
+- Find out which of the rules it is, and take back only that one :: There are hundreds. The world is waiting.
++ Switch the whole set of firewall rules off, worldwide :: You lose protection for a while and win back the network. At 14:09 it was over, 27 minutes after it began.
+- Restart all machines, so that they answer again :: They come back with the same rule.
+::
+
+## What had happened
+A rule against malicious scripts contained a piece like `.*(?:.*=.*)`. For a text without a match, the engine tries every way of dividing it between the two `.*`. Double the length and you get four times the work, or worse {cf2019}.
+
+::run
+def steps(n):                      # ".*.*=" against n times "x": every split is tried
+    tries = 0
+    for start in range(n + 1):
+        for a in range(start, n + 1):
+            tries += n - a + 1
+    return tries
+
+for n in (10, 20, 40, 80):
+    print(f"{n:>3} characters: {steps(n):>7,} steps")
+::
+
+The rule was even marked as “only simulate”. But simulating means that it is *run* and does not act on the result. The computing is the same.
+
+::write
+Several safety nets had been missing or removed. Which would you have wanted?
+- Release rules step by step like code. Fast release was allowed on purpose, for emergencies
+- A limit on CPU for each rule. One had existed, and had been removed by accident during a rewrite weeks before
+- A regular expression engine whose time is guaranteed. Cloudflare changed to such engines
+- Tests measured whether a rule finds the right things, but not how long it takes
+- The way of switching it off depended on tools which were themselves behind the failing network
+::
+
+::note principle
+What is quick to spread must be quick to limit and quick to take back. Configuration is code that nobody has compiled.
+::
+
+::card rollout
+What made a single bad firewall rule a worldwide outage at Cloudflare in 2019?
+= Rules were deployed to all machines at once, without a gradual rollout, and nothing limited the CPU time of a regular expression.
+::
+
+=== incident inc-gitlab
+needs: regions
+title: The wrong window
+strand: 12
+level: 1
+min: 10
+teaches: disaster-recovery, incident-response
+goal: Look for the backup before you need it.
+---
+31 January 2017, late in the evening. You have been fighting with GitLab's database for hours. Spam has caused heavy load, and the follower has fallen so far behind that it has to be copied anew. The copying tool says nothing and seems to hang.
+
+::ask incident-response
+You think: perhaps the follower's data directory is not quite empty and that is what bothers the tool. You want to delete it. It is 23:00 and you have two terminals open. What do you do before pressing Enter?
++ Read which machine you are on, aloud, and have a second person look :: One line would have been enough: `hostname`.
++ Rename instead of deleting :: `mv data data.old` costs nothing and can be taken back.
+- Delete it at once. Customers have been waiting for hours, and everyone is watching :: That is just when it happens.
+::
+
+The command ran on the **main database**. It was stopped after a second or two. By then around 300 GB were gone.
+
+Fine, there are backups.
+
+::investigate
+There are five ways to get the data back. Check them.
++ The daily dump in S3 :: 10 :: The bucket is **empty**. The dump tool had the wrong version for the database and had been failing for some time.
++ The warnings about failed dumps :: 5 :: They were sent as email, and rejected by the mail server because they were not signed. Nobody ever saw one.
+- The follower :: 5 :: Its data was deleted earlier in the evening, in order to copy it anew.
+- Snapshots of the disks in Azure :: 5 :: Switched on for the file servers, but not for the database servers.
++ LVM snapshots :: 10 :: Every 24 hours, for the test system. But someone had made one *by hand* six hours ago, quite by chance.
+::
+
+It took until the next evening to copy those data back, because the test system had slow disks. Six hours of changes were lost: about 5,000 projects, 5,000 comments and 700 new accounts. The code itself lay elsewhere and was untouched {gitlab}.
+
+::write
+Write the three most important points of the post-mortem. Without naming a person.
+- No one had ever restored a backup, so no one knew that there were none
+- The warning went out by a way that nobody checked: silence was taken for success
+- One command, by hand, at the main database, late at night, with two windows that looked alike
+- The tool did not say what it was waiting for (it was waiting for a slot, quite normally)
+- What went well: openness. The team showed the repair live, with a public document
+::
+
+::note principle
+You do not want backups. You want **restores**. Test one each week, automatically, and let it ring if the test does *not* report.
+::
+
+::card disaster-recovery
+Why did GitLab's five backup methods all fail in 2017?
+= None had been tested by restoring. Dumps had failed silently, the warnings had been rejected as email, snapshots were not enabled for the databases.
+::
+
+=== incident inc-github
+needs: replicas, cap
+title: 43 seconds
+strand: 10
+level: 3
+min: 11
+teaches: failover, replication, cap
+goal: Decide between lost seconds and lost hours.
+---
+21 October 2018, 22:52 UTC. GitHub changes a piece of network equipment. For **43 seconds** the main data centre on the US East Coast cannot reach the hub. Then everything is connected again. You think: a scare.
+
+::arch
+# Before
+a server Apps East 0,0
+m db Main DB East 1,0
+r db Followers West 1,2
+b server Apps West 0,2
+a -> m -> r
+b -> m
+# 43 seconds later
+a server Apps East 0,0
+m db Old main, East 1,0
+r db New main, West 1,2
+b server Apps West 0,2
+a -> r
+b -> r
+::
+
+::ask failover
+A program called Orchestrator watches over the databases. Its members on the West Coast and in the cloud could see each other, and not the East. What did they do?
+- They waited until the East could be seen again, since a short interruption is no reason to change the leader :: For 43 seconds? They had no reason to.
++ They had a majority, declared the East dead, and made followers in the West the leaders :: Quite correct according to the rules. Nobody had asked whether the *application* could live with a leader on the other side of the continent.
+- They only raised an alarm, and left the decision to a person :: That was one of the lessons.
+::
+
+After 43 seconds the network was back. But the East had accepted writes which had not reached the West. And the West had been accepting new ones for some time.
+
+::ask cap
+You now have two sets of data, neither of which contains the other. What do you do?
+- Back to the East, quickly :: Then what was written in the West is lost.
+- Stay with the West and forget the East :: Then some seconds of confirmed writes are lost, and every query crosses the continent: 60 ms instead of one, dozens of times per page.
++ Neither until the data is safe :: Restore from backups in the East, catch up from the West, and only then switch back. GitHub chose data before availability. It took **24 hours and 11 minutes** {github2018}.
+::
+
+Some terabytes had to be fetched from the backup and unpacked. In the morning, traffic rose, and catching up became slower. Notifications and page builds were switched off. More than five million of them had piled up at the end.
+
+::write
+Which changes would you decide on? Think of the automatic failover first.
+- No automatic change to another coast. Within a region: yes
+- The tool should know what an application can stand, not only what is technically possible
+- Practise whole failures of a data centre
+- A better status page: not one colour for everything, but which parts are affected
+- Longer term: able to serve from several places at once, so that a change is not an event
+::
+
+::note heuristic
+Automatic failover pays where failing over costs little. Where it cannot be taken back, let a person press the button, and prepare that button well.
+::
+
+::card failover
+Why did a 43-second network break cost GitHub 24 hours?
+= The database leader was automatically moved across the continent. Both sides then had writes the other lacked, and consistent data had to be restored from backups.
+::
+
+=== incident inc-facebook
+needs: dns, balancer
+title: The company that vanished from the map
+strand: 2
+level: 2
+min: 10
+teaches: dns, blast-radius, health-check
+goal: See how a safety mechanism completes the disaster.
+---
+4 October 2021. Facebook, Instagram and WhatsApp are gone. Not slow: gone. The internet does not know the names any more. Three and a half billion people notice, and within the company the doors do not open.
+
+::investigate
+You are on duty and cannot reach any internal tool. What do you find out from outside?
++ Ask DNS for facebook.com :: 2 :: No answer. Not “unknown”: the name servers are *unreachable*.
++ Look at who announces the paths to the name servers :: 5 :: Nobody. The BGP announcements were withdrawn a few minutes ago.
+- The website itself by IP address :: 3 :: Unreachable.
++ What was being done on the network at this time :: 10 :: Routine maintenance. A command to find out the capacity of the backbone.
+- Attack traffic :: 5 :: Nothing unusual.
+::
+
+::seq Engineer, Backbone, DNS site, Internet
+# From a question to silence
+Engineer -> Backbone: how much capacity is there? | A command that by mistake took *everything* down.
+Backbone -x DNS site: all connections between data centres are gone
+DNS site -> DNS site: I cannot reach the data centres, so *I* must be ill
+DNS site -> Internet: do not send me anything | All locations, at the same time.
+Internet -> Internet: facebook.com? never heard of it
+::
+
+There was a tool to check commands like that one. It had a bug, and let it pass {fb2021}.
+
+::ask health-check
+The name servers did what they had been told: whoever cannot see the data centres takes itself out. Sensible for one location. What was not thought of?
+- That a name server may break down just as any other machine :: That was exactly what it was for.
++ That *all* could come to the same conclusion at once :: If everyone looks ill, the common cause is somewhere else, and an old answer would be better than none. Load balancers know this rule as “fail open”.
+- That DNS uses UDP, where packets are sometimes lost :: Irrelevant.
+::
+
+## Why it took six hours
+No network, so no remote access. The internal tools stood on the same network. People had to be sent to the data centres, where security is strict on purpose, and where even with access to a router it is hard to change it.
+
+And then, carefully. If everything comes back at once, the power use jumps by tens of megawatts, and all caches are cold. They had practised for that with “storm” drills, and it went well.
+
+::write
+Apply this to yourself. If your main system vanished completely, which of the things you need for *repairing* it would vanish too?
+- Login: does the emergency access depend on the same identity service?
+- Chat, telephone numbers, documentation with the instructions
+- Access to servers, and to the building
+- The status page and the way of telling customers
+- Write it down, print it, and try it once a year
+::
+
+::card blast-radius
+Which dependency made Facebook's 2021 outage so long?
+= The tools and access needed for the repair ran on the network that had failed.
+::
+::card health-check
+What does “fail open” mean for health checks?
+= If nearly all members seem unhealthy at once, assume the check or a shared dependency is at fault, and keep serving.
+::
+
+=== incident inc-s3
+needs: nines
+title: One digit too many
+strand: 12
+level: 2
+min: 9
+teaches: blast-radius, incident-response
+goal: Notice what has not been restarted for years.
+---
+28 February 2017, 9:37 in the morning on the West Coast. Billing for S3 is a little slow. An authorised engineer follows a written procedure and enters a command to take **a few** servers out of service. One of the inputs is wrong. **Many** servers go.
+
+::investigate
+S3 answers no more requests in the largest region. What do you want to know?
++ Which servers went :: 5 :: Those of two other parts: the *index* (where is each object?) and the *placement* (where do new ones go?).
+- Whether objects are lost :: 5 :: No. The contents lie safe on their disks. Only nobody knows where.
++ How long the index needs to restart :: 5 :: Unknown. In the large regions it had not been fully restarted **for many years**. In the meantime S3 has grown enormously.
+- The status page :: 3 :: All green. Its console needs S3.
+::
+
+::ask blast-radius
+Why did half the American web fail with it?
+- All data is in S3 :: Not all.
++ Other services stand on S3 :: Starting servers, disk snapshots, functions, and thousands of products. And hardly anybody had it in their diagram. A dependency that never fails becomes invisible.
+- The network was overloaded :: No.
+::
+
+By 13:54, about four hours later, all was working again {s32017}.
+
+::ask incident-response
+An engineer mistyped. Which change helps most?
+- More care: better training, and a checklist beside the keyboard :: Then the next one mistypes in two years.
++ The tool removes capacity slowly, and refuses to go below a minimum :: AWS did just that, and looked for the same gap in its other tools.
+- A second person has to confirm each command :: Helps somewhat. Two people read past the same mistake as well.
+::
+
+And something else was brought forward: splitting the index into smaller **cells**, so that each can be restarted quickly and a mistake affects only one.
+
+::write
+What in your surroundings has not been restarted for a year? Think of a plan to find out how long it takes, without harm.
+- List services by uptime, and start with the oldest
+- Restart one copy at a time at a quiet hour, and take the time
+- Note what was missing: files by hand, expired certificates, the order of starting
+- Then regularly, until it is boring
+::
+
+::card blast-radius
+Which two design lessons did AWS draw from the 2017 S3 outage?
+= Tools must remove capacity slowly and never below a minimum. Subsystems are split into small cells that restart quickly.
+::

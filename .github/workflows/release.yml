@@ -1,0 +1,62 @@
+name: Release
+
+# To release: change versionName in app/build.gradle.kts, commit, then push a tag with the same number:
+#   git tag v1.1.0 && git push origin main v1.1.0
+# The text of the release comes from docs/releases/v1.1.0.md. Without that file, GitHub lists the commits.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    uses: ./.github/workflows/check.yml
+
+  release:
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag matches the version of the app
+        run: |
+          version=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "::error::Tag $GITHUB_REF_NAME, but versionName is $version"; exit 1; }
+          echo "APK=dark-fiber-$version.apk" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: "21", cache: gradle }
+      - name: Put the release key in place
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          SIGNING_ALIAS: ${{ secrets.SIGNING_ALIAS }}
+        run: |
+          # Without the key the build would fall back to a debug key, and no phone would accept the update.
+          [ -n "$SIGNING_KEY" ] && [ -n "$SIGNING_PASSWORD" ] && [ -n "$SIGNING_ALIAS" ] || { echo "::error::The signing secrets are missing"; exit 1; }
+          umask 077; mkdir -p signing
+          printf %s "$SIGNING_KEY" | base64 -d > signing/release.jks
+          printf 'store=signing/release.jks\nalias=%s\npassword=%s\n' "$SIGNING_ALIAS" "$SIGNING_PASSWORD" > signing/signing.properties
+      - run: ./gradlew :app:assembleRelease --console=plain
+      - name: Remove the key
+        if: always()
+        run: rm -rf signing
+      - name: Verify the signature and write checksums
+        env:
+          SIGNING_SHA256: ${{ vars.SIGNING_SHA256 }}
+        run: |
+          mkdir -p dist && cp app/build/outputs/apk/release/app-release.apk "dist/$APK"
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          got=$("$tools/apksigner" verify --print-certs "dist/$APK" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1)
+          [ -n "$got" ] && [ "$got" = "$SIGNING_SHA256" ] || { echo "::error::Signed with an unexpected key: $got"; exit 1; }
+          cd dist && sha256sum "$APK" > SHA256SUMS && cat SHA256SUMS
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="docs/releases/$GITHUB_REF_NAME.md"
+          if [ -f "$notes" ]; then set -- --notes-file "$notes"; else set -- --generate-notes; fi
+          gh release create "$GITHUB_REF_NAME" "dist/$APK" dist/SHA256SUMS --title "Dark Fiber ${GITHUB_REF_NAME#v}" --verify-tag "$@"

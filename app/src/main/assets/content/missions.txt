@@ -1,0 +1,602 @@
+=== mission front-door
+title: The busy partner
+strand: 6
+level: 1
+concept: rate-limiting
+brief: Your biggest partner sends all its customers' requests from one server. Since this morning every second one is refused, although your machines are almost asleep.
+goal: Serve 250 requests a second from **one** caller with under 1% errors, and keep a limit in place.
+load: rps=250 clients=1 reads=.8 hit=.9
+phase: The partner's morning | 12 | | | err<0.01,p95<120
+rule: gateway.rateLimitEnabled = true | There is still a limit. Without one, a single broken client can take everyone down.
+hint: Look at the reason under the errors: 429. Who says that, and why?
+hint: The gateway counts per client address. Here, one address is a thousand people.
+covise: This is the idea of Covise's own challenge “Front door”. There you measure it with `covise load`.
+debrief: The limit was not wrong as such, only its idea of “one client”. In real life you would give this partner an API key and a limit of its own, and leave the strict one for strangers.
+[starter]
+version: 1
+name: front-door
+nodes:
+  gateway: { type: nginx, config: { rateLimitRps: 100, rateLimitBurst: 200 } }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  db: { type: postgres }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db }
+layout:
+  gateway: { x: 0, y: 100 }
+  api: { x: 300, y: 100 }
+  db: { x: 600, y: 100 }
+[solution]
+version: 1
+name: front-door
+nodes:
+  gateway: { type: nginx, config: { rateLimitRps: 400, rateLimitBurst: 800 } }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  db: { type: postgres }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db }
+
+=== mission lose-a-replica
+title: One of them dies
+strand: 7
+level: 1
+concept: availability
+brief: In a few seconds one replica of the service will crash. It stays down for eight seconds. That is an ordinary Tuesday.
+goal: Under 2% errors **while** a replica is down.
+load: rps=60 reads=.8 clients=100
+phase: All is well | 5 | | | err<0.01
+phase: A replica crashes | 8 | crash api | | err<0.02,p95<150
+phase: Afterwards | 5 | | | err<0.01
+hint: How many are left when one goes?
+hint: The gateway tries another replica when one cannot be reached. It needs another one.
+covise: Covise's challenge “Lose a replica” does this with a real container.
+debrief: Two is the smallest number that survives one. Requests that were *on* the crashed machine still fail: the gateway cannot know whether they had already done something. That is why you are allowed 2% and not zero.
+[starter]
+version: 1
+name: lose-a-replica
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 1 } }
+  db: { type: postgres }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db }
+[solution]
+version: 1
+name: lose-a-replica
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 3 } }
+  db: { type: postgres }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db }
+
+=== mission slow-partner
+title: They still answer, eventually
+strand: 7
+level: 2
+concept: timeout
+brief: A quarter of your requests need a partner's API. Today it takes three seconds longer than usual. Not down, just slow, and everybody suffers, even those who do not need it.
+goal: While the partner is slow, keep the 95% of answered requests under **200 ms**. The quarter that needs the partner may fail, quickly.
+load: rps=40 reads=.8 ext=.25 clients=100
+phase: All is well | 5 | | | err<0.01,p95<400
+phase: The partner is slow | 15 | latency api partner 3000 | | err<0.3,p95<200
+hint: How long does the service wait at present? Tap the line to the partner.
+hint: The partner usually answers within about 100 ms. What is a generous, and still short, limit?
+hint: A timeout alone keeps a connection to the database busy while waiting. A circuit breaker stops asking altogether.
+covise: Covise's challenge “Slow partner”. On real containers, the route that needs the partner went from a p95 of 5,001 ms to 1,011 ms.
+debrief: You could not make the partner faster. You decided how much of its trouble becomes yours. Next question for a real product: what do those 25% *see*? “Delivery estimate not available” is better than an error page.
+[starter]
+version: 1
+name: slow-partner
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  db: { type: postgres }
+  partner: { type: external-api, config: { mockLatencyMs: 80 } }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db }
+  - { from: api, to: partner, config: { timeoutMs: 5000 } }
+[solution]
+version: 1
+name: slow-partner
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  db: { type: postgres }
+  partner: { type: external-api, config: { mockLatencyMs: 80 } }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db }
+  - { from: api, to: partner, config: { timeoutMs: 600, circuitBreaker: true } }
+
+=== mission one-core
+title: Bigger machine, same speed
+strand: 1
+level: 1
+concept: process-thread
+brief: The service calculates prices, 25 ms of pure computing for each request. Someone moved it to a server with 8 cores. Nothing got faster.
+goal: Serve 120 requests a second with a p95 under 150 ms, on the **two** machines you have.
+load: rps=120 reads=1 cpu=25 clients=200
+phase: A normal day | 12 | | | err<0.01,p95<150
+rule: api.replicas < 2 | You have two machines, and no more.
+hint: 120 requests × 25 ms is 3 seconds of computing in every second.
+hint: A Python process uses one core. How many processes run on each machine?
+debrief: 120 × 25 ms = 3 cores at the very least, and with some room 5 or 6. A machine's cores help only those who use them: for Python that means processes, not threads.
+[starter]
+version: 1
+name: one-core
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2, processes: 1 } }
+edges:
+  - { from: gateway, to: api }
+[solution]
+version: 1
+name: one-core
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2, processes: 4 } }
+edges:
+  - { from: gateway, to: api }
+
+=== mission held-line
+title: Waiting with the line open
+strand: 5
+level: 2
+concept: connection-pool
+brief: The database is bored, the service is bored, and customers wait for seconds. Each request asks the database and then calls an address checker, which takes 400 ms.
+goal: 60 requests a second with a p95 under **900 ms**, without more than 60 connections to the database.
+load: rps=60 reads=.8 clients=100
+phase: A normal day | 14 | | | err<0.01,p95<900
+rule: api.replicas < 3 | At most three replicas.
+hint: How long does each request keep its database connection? Not 5 ms: until it is finished, checker included.
+hint: Little's law: 60 per second × 0.41 seconds = 25 connections in use, on average. How many are there?
+debrief: In the generated code, as in most frameworks, a request holds its connection from the first query to the end. So the *slowest* step decides the size of the pool. A larger pool is one cure. The better one is to give the connection back before calling, or to take the call out of the request.
+[starter]
+version: 1
+name: held-line
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  db: { type: postgres }
+  checker: { type: external-api, config: { mockLatencyMs: 400 } }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db, config: { poolSize: 5 } }
+  - { from: api, to: checker }
+[solution]
+version: 1
+name: held-line
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 3 } }
+  db: { type: postgres }
+  checker: { type: external-api, config: { mockLatencyMs: 400 } }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db, config: { poolSize: 10 } }
+  - { from: api, to: checker }
+
+=== mission send-later
+title: The mail can wait
+strand: 9
+level: 2
+concept: message-queue
+brief: Signing up takes almost a second, because the service sends a welcome mail and waits for the mail provider. When the provider is down, nobody can sign up.
+goal: Sign-ups under **100 ms** (p95), also while the provider is down, and no message lost.
+load: rps=20 reads=0 clients=100
+phase: A normal day | 6 | | | err<0.01,p95<100
+phase: The provider is down | 8 | stop mailer | | err<0.01,p95<100
+phase: It is back | 12 | | | err<0.01,lost<5,backlog<60
+hint: Does the person signing up need the mail to be sent *before* they see the next page?
+hint: Add a broker and a worker. The service publishes, the worker consumes the same queue and talks to the provider. Remove the direct line.
+hint: The provider is gone for 8 seconds. Retries come after 0.5, 1, 2, 4, 8 seconds. How many do you need?
+debrief: You exchanged one promise for another. “Your mail is sent” became “your mail will be sent”. The person notices nothing but speed. In return you have a queue to watch, and a mail may go out twice.
+[starter]
+version: 1
+name: send-later
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  db: { type: postgres }
+  mailer: { type: external-api, config: { mockLatencyMs: 600 } }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db, config: { poolSize: 10 } }
+  - { from: api, to: mailer }
+[solution]
+version: 1
+name: send-later
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  db: { type: postgres }
+  mq: { type: rabbitmq }
+  worker: { type: worker, config: { replicas: 3 } }
+  mailer: { type: external-api, config: { mockLatencyMs: 600 } }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db, config: { poolSize: 10 } }
+  - { from: api, to: mq, config: { queue: mails } }
+  - { from: worker, to: mq, config: { queue: mails, mode: consume, prefetch: 20, maxRetries: 8 } }
+  - { from: worker, to: mailer }
+
+=== mission cache-cold
+title: The same question, a thousand times
+strand: 8
+level: 1
+concept: caching
+brief: A thousand people a second look at the front page. Each view asks the database for the same few things. The database has four cores, and all four are on fire.
+goal: 1,000 views a second with a p95 under **100 ms**. You cannot get a larger database.
+load: rps=1000 reads=.95 clients=1000 hit=.9 cpu=3
+phase: The evening | 10 | | | err<0.01,p95<100
+hint: 950 reads × 5 ms are almost 5 cores. Where else could the answers come from?
+hint: Put Redis next to the service. Nine out of ten reads will find their answer there. Or let the gateway keep whole responses.
+hint: Is it the database's turn alone? 1,000 × 3 ms of computing in the service are 3 cores.
+debrief: The database now sees one read in ten. That is wonderful, and also a new danger: if the cache loses its content, ten times the load arrives at once on a database which has not seen that for months. Know that number.
+[starter]
+version: 1
+name: cache-cold
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 6 } }
+  db: { type: postgres }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db, config: { poolSize: 5 } }
+[solution]
+version: 1
+name: cache-cold
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 6 } }
+  db: { type: postgres }
+  cache: { type: redis }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db, config: { poolSize: 5 } }
+  - { from: api, to: cache }
+
+=== mission more-readers
+title: Read somewhere else
+strand: 8
+level: 2
+concept: replication
+brief: Analysts search the order history. Every search is different, so a cache is of no use. Reads take all of the database's power, and new orders have to wait.
+goal: 400 requests a second, p95 under **150 ms**. No cache.
+load: rps=400 reads=.95 clients=500 query=12 write=8 cpu=3 hit=0
+phase: The end of the quarter | 12 | | | err<0.01,p95<150
+rule: redis.exists = false | A cache cannot help: hardly any search comes twice.
+hint: 380 searches × 12 ms is 4.6 cores, and the database has 4.
+hint: A read replica takes over the reading. It needs a line *to* the primary, which it copies, and one *from* the service.
+hint: One replica has four cores as well. Is one enough?
+debrief: Replicas multiply reading, never writing: each of them has to do every write too. And whoever has just placed an order may not find it for a moment.
+[starter]
+version: 1
+name: more-readers
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 3 } }
+  db: { type: postgres }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db }
+[solution]
+version: 1
+name: more-readers
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 6 } }
+  db: { type: postgres }
+  readone: { type: postgres-replica }
+  readtwo: { type: postgres-replica }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db }
+  - { from: api, to: readone }
+  - { from: api, to: readtwo }
+  - { from: readone, to: db }
+  - { from: readtwo, to: db }
+
+=== mission rush-hour
+title: Rush hour at the post office
+strand: 9
+level: 1
+concept: backpressure
+brief: Each upload puts a picture into a queue, and a worker makes it smaller. At five o'clock everybody uploads. The queue grows, and by midnight it is still not empty.
+goal: After the rush, fewer than **40** pictures waiting.
+load: rps=40 reads=0 clients=200 job=60
+phase: Afternoon | 5 | | 10 | err<0.01
+phase: Rush hour | 10 | | 40 | err<0.01
+phase: Evening | 8 | | 10 | err<0.01,backlog<40,lost<1
+hint: How long does one worker need for a picture? 60 ms, so about 16 per second.
+hint: Prefetch does not help here. The work is computing, and a worker has one core.
+debrief: 40 a second × 60 ms = 2.4 workers. With three you keep up *during* the rush. With two you fall behind and catch up later, which may be quite all right: that is what queues are for. The question is always how long somebody waits.
+[starter]
+version: 1
+name: rush-hour
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  mq: { type: rabbitmq }
+  worker: { type: worker, config: { replicas: 1 } }
+  files: { type: object-storage }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: mq, config: { queue: pictures } }
+  - { from: worker, to: mq, config: { queue: pictures, mode: consume } }
+  - { from: worker, to: files }
+[solution]
+version: 1
+name: rush-hour
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  mq: { type: rabbitmq }
+  worker: { type: worker, config: { replicas: 4 } }
+  files: { type: object-storage }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: mq, config: { queue: pictures } }
+  - { from: worker, to: mq, config: { queue: pictures, mode: consume } }
+  - { from: worker, to: files }
+
+=== mission lost-orders
+title: The order nobody packed
+strand: 9
+level: 2
+concept: outbox
+brief: The shop stores an order and tells the warehouse through a broker. Whenever the broker restarts, a few orders are paid for and never sent. Support finds out weeks later.
+goal: The broker is away for six seconds. **No order lost**, and customers notice nothing.
+load: rps=30 reads=0 clients=100
+phase: All is well | 5 | | | err<0.01,lost<0
+phase: The broker restarts | 6 | stop mq | | err<0.01,lost<0
+phase: Afterwards | 8 | | | err<0.01,lost<0,backlog<40
+hint: Two systems, one after the other: first the database, then the broker. What if the second is not there?
+hint: Tap the line from the service to the broker, and look at **Delivery**.
+covise: Set delivery to `outbox` and look at the generated `gen/outbox.py`. The message is written in the same transaction as the order.
+debrief: The message now lies in the same transaction as the order. Both exist or neither does. A relay carries it over whenever the broker is there. The price: it can arrive twice, so the warehouse has to recognise repeats.
+[starter]
+version: 1
+name: lost-orders
+nodes:
+  gateway: { type: nginx }
+  shop: { type: fastapi-service, config: { replicas: 2 } }
+  db: { type: postgres }
+  mq: { type: rabbitmq }
+  warehouse: { type: worker, config: { replicas: 2 } }
+edges:
+  - { from: gateway, to: shop }
+  - { from: shop, to: db }
+  - { from: shop, to: mq, config: { queue: orders, delivery: direct } }
+  - { from: warehouse, to: mq, config: { queue: orders, mode: consume } }
+[solution]
+version: 1
+name: lost-orders
+nodes:
+  gateway: { type: nginx }
+  shop: { type: fastapi-service, config: { replicas: 2 } }
+  db: { type: postgres }
+  mq: { type: rabbitmq }
+  warehouse: { type: worker, config: { replicas: 2 } }
+edges:
+  - { from: gateway, to: shop }
+  - { from: shop, to: db }
+  - { from: shop, to: mq, config: { queue: orders, delivery: outbox } }
+  - { from: warehouse, to: mq, config: { queue: orders, mode: consume } }
+
+=== mission three-lanes
+title: More workers, no faster
+strand: 9
+level: 2
+concept: partition-order
+brief: A Kafka topic with ride events has a consumer that saves each one with a slow partner, 200 ms at a time. Somebody has already raised the workers from two to eight. The lag still grows.
+goal: 40 events a second, and fewer than **60** waiting at the end.
+load: rps=40 reads=0 clients=200 job=5
+phase: The evening | 14 | | | err<0.01,backlog<60,lost<1
+hint: How many messages does the group handle at the same time? Not eight.
+hint: Each partition is read by one consumer, one message after the other. Tap the consumer's line.
+debrief: Three partitions, three lanes, at 200 ms each: 15 per second, however many workers there are. Partitions are the limit on parallel work. Raising the number later moves keys to other partitions, and the order of each key's events is broken at the seam. So choose some more at the start.
+[starter]
+version: 1
+name: three-lanes
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  events: { type: kafka }
+  saver: { type: worker, config: { replicas: 8 } }
+  partner: { type: external-api, config: { mockLatencyMs: 200 } }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: events, config: { topic: rides, partitions: 3 } }
+  - { from: saver, to: events, config: { topic: rides, mode: consume, partitions: 3 } }
+  - { from: saver, to: partner }
+[solution]
+version: 1
+name: three-lanes
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  events: { type: kafka }
+  saver: { type: worker, config: { replicas: 8 } }
+  partner: { type: external-api, config: { mockLatencyMs: 200 } }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: events, config: { topic: rides, partitions: 16 } }
+  - { from: saver, to: events, config: { topic: rides, mode: consume, partitions: 16 } }
+  - { from: saver, to: partner }
+
+=== mission their-limit
+title: Mind their limit
+strand: 7
+level: 3
+concept: dead-letter
+brief: A text message provider accepts 20 requests a second. Your workers send as quickly as they can. Most are refused with 429, retried, refused again, and at last given up.
+goal: 12 messages a second on average, in bursts. **None** given up, and the queue under 80 at the end.
+load: rps=12 reads=0 clients=200 job=3
+phase: Calm | 6 | | 12 | err<0.01
+phase: A burst | 4 | | 40 | err<0.01
+phase: Calm again | 16 | | 6 | err<0.01,lost<0,backlog<80
+rule: sms.mockRateLimitRps = 20 | The limit is the provider's. You cannot change it.
+hint: How many requests are on the way at once? Workers × prefetch.
+hint: Little's law again: 20 per second × 0.3 seconds = 6 at once. Stay just below.
+debrief: The best way to respect a limit is not to exceed it, instead of being told so. You used the queue as a buffer and the number in hand as a throttle. More retries alone would have turned one refused message into four.
+[starter]
+version: 1
+name: their-limit
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  mq: { type: rabbitmq }
+  sender: { type: worker, config: { replicas: 2 } }
+  sms: { type: external-api, config: { mockLatencyMs: 300, mockRateLimitRps: 20 } }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: mq, config: { queue: texts } }
+  - { from: sender, to: mq, config: { queue: texts, mode: consume, prefetch: 20, maxRetries: 2 } }
+  - { from: sender, to: sms }
+[solution]
+version: 1
+name: their-limit
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+  mq: { type: rabbitmq }
+  sender: { type: worker, config: { replicas: 1 } }
+  sms: { type: external-api, config: { mockLatencyMs: 300, mockRateLimitRps: 20 } }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: mq, config: { queue: texts } }
+  - { from: sender, to: mq, config: { queue: texts, mode: consume, prefetch: 4, maxRetries: 6 } }
+  - { from: sender, to: sms }
+
+=== mission retry-storm
+title: It is over, and it goes on
+strand: 7
+level: 3
+concept: metastable
+brief: At noon there are three times as many visitors for ten seconds. Then it is quiet again, and the site stays down. Everyone whose page fails presses reload, up to three times.
+goal: The rush may hurt. **Three seconds afterwards**, errors must be below 2% again. You have two replicas.
+load: rps=120 reads=.8 cpu=12 clients=1 retries=3 giveup=1500
+phase: Morning | 5 | | 120 | err<0.01,p95<200
+phase: Noon | 10 | | 400 | err<0.9
+phase: Letting go | 3 | | 120 | err<0.9
+phase: Afternoon | 8 | | 120 | err<0.02,p95<300
+rule: api.replicas < 2 | Two replicas, no more. Buying your way out does not count.
+rule: api.processes < 1 | One process each.
+hint: Work that nobody waits for any more: pages take longer than 1.5 seconds, people have left, and the server is still calculating for them.
+hint: Two processes at 12 ms can do about 165 a second. What should happen to the 166th?
+hint: The gateway can refuse. In this mission all visitors count as one client, so its limit is a limit for the whole site.
+debrief: Refusing early costs nothing, while accepting and failing costs a full page's work. By turning away what is too much, you kept serving 150 people a second instead of none, and when the crowd left there was no mountain of old requests. **Load shedding** is what gets you out of a metastable failure, and best of all, not into it.
+[starter]
+version: 1
+name: retry-storm
+nodes:
+  gateway: { type: nginx, config: { rateLimitEnabled: false } }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+edges:
+  - { from: gateway, to: api }
+[solution]
+version: 1
+name: retry-storm
+nodes:
+  gateway: { type: nginx, config: { rateLimitEnabled: true, rateLimitRps: 145, rateLimitBurst: 20 } }
+  api: { type: fastapi-service, config: { replicas: 2 } }
+edges:
+  - { from: gateway, to: api }
+
+=== mission small-budget
+title: Half the money
+strand: 12
+level: 3
+concept: cost
+brief: The news site runs on twelve replicas of its service. Management wants the bill cut by two thirds before the elections. Readers must not notice.
+goal: 900 readers a second, p95 under **100 ms**, with at most **four** service replicas of one process each.
+load: rps=900 reads=.98 clients=2000 cpu=8 query=4 hit=.92
+phase: Election night | 10 | | | err<0.01,p95<100
+rule: fastapi-service.count < 4 | At most four replicas of the service in total.
+rule: api.processes < 1 | One process each: these are small machines.
+hint: 900 × 8 ms are more than seven cores of computing. A cache *behind* the service saves none of that.
+hint: Who else could answer, before the service is asked? Everybody reads the same article.
+debrief: The cheapest request is the one that never arrives. Redis would have relieved the database, but it is the service that is expensive here, so the cache had to be in front. The same idea, a few hundred kilometres closer to the reader, is a CDN.
+[starter]
+version: 1
+name: small-budget
+nodes:
+  gateway: { type: nginx }
+  api: { type: fastapi-service, config: { replicas: 12 } }
+  db: { type: postgres }
+  cache: { type: redis }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db, config: { poolSize: 3 } }
+  - { from: api, to: cache }
+[solution]
+version: 1
+name: small-budget
+nodes:
+  gateway: { type: nginx, config: { cacheEnabled: true, cacheTtlSeconds: 10 } }
+  api: { type: fastapi-service, config: { replicas: 4 } }
+  db: { type: postgres }
+  cache: { type: redis }
+edges:
+  - { from: gateway, to: api }
+  - { from: api, to: db, config: { poolSize: 3 } }
+  - { from: api, to: cache }
+
+=== mission sale-day
+title: Everything at once
+strand: 12
+level: 4
+concept: chaos-engineering
+brief: The sale begins at noon. Traffic goes up fivefold, a replica dies, the payment provider becomes slow, and the broker restarts. In the same twenty minutes, because that is how it goes.
+goal: Get through all five phases. The last mission: everything you know.
+load: rps=60 reads=.9 clients=800 cpu=5 query=5 hit=.9 ext=.05 job=20
+phase: Before the sale | 5 | | 60 | err<0.01,p95<300
+phase: Doors open | 8 | | 400 | err<0.02,p95<300
+phase: A replica dies | 6 | crash shop | 350 | err<0.02,p95<300
+phase: Payments are slow | 8 | latency shop bank 3000 | 300 | err<0.08,p95<250
+phase: The broker restarts | 6 | stop mq | 300 | err<0.05,lost<0
+phase: Evening | 10 | | 80 | err<0.01,backlog<50,p95<300,lost<0
+hint: One phase at a time. Read the reasons under each failed phase; each has its own culprit.
+hint: 400 × 5 ms are two cores for the shop alone, and one replica will die. The database gets 360 reads a second, unless something catches them.
+hint: Payments: a short timeout and a breaker. The broker: an outbox. The queue: enough workers.
+debrief: No single trick, but five modest ones, each against one kind of trouble: spare replicas, a cache, a timeout with a breaker, an outbox, enough workers. That is what reliable systems look like from the inside. Now ask of your own design: which sixth trouble would still bring it down?
+[starter]
+version: 1
+name: sale-day
+nodes:
+  gateway: { type: nginx }
+  shop: { type: fastapi-service, config: { replicas: 1 } }
+  db: { type: postgres }
+  mq: { type: rabbitmq }
+  packer: { type: worker, config: { replicas: 1 } }
+  bank: { type: external-api, config: { mockLatencyMs: 150 } }
+edges:
+  - { from: gateway, to: shop }
+  - { from: shop, to: db }
+  - { from: shop, to: bank }
+  - { from: shop, to: mq, config: { queue: orders } }
+  - { from: packer, to: mq, config: { queue: orders, mode: consume } }
+[solution]
+version: 1
+name: sale-day
+nodes:
+  gateway: { type: nginx }
+  shop: { type: fastapi-service, config: { replicas: 5 } }
+  db: { type: postgres }
+  cache: { type: redis }
+  mq: { type: rabbitmq }
+  packer: { type: worker, config: { replicas: 3 } }
+  bank: { type: external-api, config: { mockLatencyMs: 150 } }
+edges:
+  - { from: gateway, to: shop }
+  - { from: shop, to: db, config: { poolSize: 8 } }
+  - { from: shop, to: cache }
+  - { from: shop, to: bank, config: { timeoutMs: 1000, circuitBreaker: true } }
+  - { from: shop, to: mq, config: { queue: orders, delivery: outbox } }
+  - { from: packer, to: mq, config: { queue: orders, mode: consume } }

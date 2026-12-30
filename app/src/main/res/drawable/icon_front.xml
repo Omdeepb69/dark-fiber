@@ -1,0 +1,15 @@
+<!-- The cross-section of a real 12-fibre bundle: 3 in the middle, 9 around them, in the colour order of TIA-598. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FF0A3FC2" android:pathData="M47.05,45.45a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+    <path android:fillColor="#FFFF7A14" android:pathData="M54.45,58.27a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+    <path android:fillColor="#FF0B8A50" android:pathData="M39.65,58.27a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+    <path android:fillColor="#FF8A4A26" android:pathData="M54.90,32.44a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+    <path android:fillColor="#FF66788A" android:pathData="M66.92,42.53a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+    <path android:fillColor="#FFF1F3F4" android:pathData="M69.64,57.98a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+    <path android:fillColor="#FFE0303C" android:pathData="M61.80,71.57a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+    <path android:fillColor="#FF131416" android:strokeColor="#FF6A7078" android:strokeWidth="0.9" android:pathData="M47.05,76.94a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+    <path android:fillColor="#FFFFD21A" android:pathData="M32.30,71.57a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+    <path android:fillColor="#FF7A3FD0" android:pathData="M24.46,57.98a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+    <path android:fillColor="#FFFF93B0" android:pathData="M27.18,42.53a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+    <path android:fillColor="#FF1CC8CE" android:pathData="M39.20,32.44a6.95,6.95 0 1,0 13.90,0a6.95,6.95 0 1,0 -13.90,0z"/>
+</vector>

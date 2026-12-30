@@ -1,0 +1,396 @@
+=== lesson queues
+title: I'll do it in a moment
+strand: 9
+min: 9
+teaches: message-queue, acknowledgement
+goal: Move work out of the request, and take care of it afterwards.
+---
+Someone signs up. Your code creates the account, sends a welcome email, resizes the photo and informs the sales system. The email provider takes four seconds today. The new user watches a spinner and wonders whether they made a mistake.
+
+::ask message-queue
+Which of these must be finished before you answer?
++ Creating the account :: Without it, “welcome” is a lie.
+- Sending the email :: It may arrive in a minute.
+- Resizing the photo :: Show a placeholder until it is done.
+- Informing sales :: They will survive.
+::
+
+Put the rest on a **queue** and answer. A **worker** takes jobs off at its own pace. The user gets an answer in 30 ms. If the email provider is down for an hour, the jobs wait for an hour, and nobody notices.
+
+::seq API, Queue, Worker, Email
+# The work outlives the worker
+API -> Queue: welcome, user 7
+API -> API: answer the user | 30 ms after the click.
+Queue -> Worker: welcome, user 7 | The queue keeps it, marked as “in progress”.
+Worker -x Email: send | The worker dies.
+Queue -> Worker: welcome, user 7 | No confirmation came, so another worker gets it.
+Worker -> Email: send
+Worker -> Queue: done | Only now is it deleted.
+::
+
+That last message is the **acknowledgement**. The queue trusts nobody who has not said “done”.
+
+## The danger is that it is quiet
+
+::num unit=minutes tol=0.05 concept=message-queue
+At the peak 500 jobs arrive per second, and your workers do 400. The peak lasts 20 minutes. Afterwards 300 arrive per second. How many minutes after the peak until the queue is empty?
+= 20
+Backlog: 100 a second × 1,200 s = 120,000. Afterwards you gain 100 a second, so 1,200 s = 20 minutes more. If your workers did 310, it would take over three hours and a half. Spare capacity decides how fast you recover.
+::
+
+Users see no error. The welcome emails just arrive tomorrow. So watch the **age of the oldest message**, not only how many there are. Ten thousand waiting is fine if that is ten seconds of work.
+
+::ask message-queue
+A queue has been growing slowly for a week. What does it tell you?
+- That the queue is too small for the traffic you have now :: It would hide the problem for one more week.
++ That arrivals exceed capacity on average :: No size of queue helps. A queue evens out *bursts*. It cannot create capacity.
+- Nothing. Queues grow and shrink, that is their purpose :: They go up and down. This one only goes up.
+::
+
+::mission rush-hour
+::mission send-later
+
+::card message-queue
+What does a queue solve, and what not?
+= It evens out bursts and outlasts short outages. It does not help if work arrives faster than it is done on average.
+::
+::card acknowledgement
+When does a queue delete a message?
+= When the consumer acknowledges it. If the consumer disappears first, someone else gets it.
+::
+::card message-queue
+Which number tells you best whether a queue is healthy?
+= The age of its oldest message.
+::
+
+=== lesson delivery
+title: Twice, or not at all
+strand: 9
+min: 9
+teaches: delivery-semantics, dead-letter
+needs: idempotent
+goal: Stop looking for exactly-once delivery, and get its effect anyway.
+---
+A worker takes “charge €20” off the queue. It must do two things: charge, and tell the queue that it is done. It can crash between them. So the order matters.
+
+::sim delivery
+
+There are only two orders, and each has its accident. Acknowledge first, and a crash **loses** the charge. Charge first, and a crash **doubles** it.
+
+::ask delivery-semantics
+A vendor promises “exactly-once delivery”. What may that honestly mean?
+- Each message crosses the network one single time, as their protocol rules out every repetition :: No protocol can promise that, since you can never be sure that your last message arrived.
++ Messages may be delivered several times, but the *effect* happens once, inside the vendor's own system :: Kafka does this for reading, computing and writing back *within Kafka*. The moment your code charges a card, you are outside, and it is your job again.
+- It means nothing. It is marketing, and there is never anything technical behind such a sentence :: Often there is something. Read which effects are covered.
+::
+
+So choose **at least once**, and make repeats harmless:
+
+::code sql
+BEGIN;
+INSERT INTO done (message_id) VALUES ('m-81') ON CONFLICT DO NOTHING;   -- 0 rows? already handled, stop
+UPDATE accounts SET balance = balance - 20 WHERE id = 7;
+COMMIT;                                                                 -- both, or neither
+-- then acknowledge
+::
+
+::ask delivery-semantics
+Why must the note “m-81 done” be in the same transaction as the update?
++ Otherwise a crash between them leaves one without the other :: Then the message is either charged again or skipped for ever. You would have moved the problem, not solved it.
+- Because one transaction is faster than two :: It happens to be, but that is not why.
+- Because message ids can repeat after a while :: They must not.
+::
+
+## The message that never works
+
+One job has a broken payload. It fails, returns to the queue, fails again, for ever. If order matters, everything behind it waits. After a few attempts it belongs in a **dead-letter queue**, where a human can look at it.
+
+::note heuristic
+A dead-letter queue nobody watches is a slow way of deleting things. Alert when it is not empty, and have a tool that puts messages back after you repaired the cause.
+::
+
+::note covise
+Generated workers retry with backoff, up to 3 times by default, then move the message to `<queue>.dlq`. The broker's Live tab counts the dead ones. Handlers get a `message_id`, and the tutorial uses it as a primary key, so a repeat does nothing.
+::
+
+::card delivery-semantics
+Acknowledge before or after the work: what does a crash do in each case?
+= Before: the work is lost. After: it is done twice. Choose after, and make it idempotent.
+::
+::card delivery-semantics
+What does “exactly once” mean in practice?
+= At-least-once delivery, with effects that happen once because repeats are recognised.
+::
+::card dead-letter
+What is a dead-letter queue for?
+= Messages that keep failing, so that they do not block or loop. Someone must watch it.
+::
+
+=== lesson log
+title: Don't throw it away
+strand: 9
+min: 10
+teaches: log, partition-order
+goal: See what changes when reading does not delete.
+---
+Orders go into a queue. The mail worker takes them. Next month, the fraud team wants to see the orders as well. But the mail worker has eaten them.
+
+::ask log
+What if the queue never deleted anything when it is read?
++ Each team keeps its own bookmark and reads everything at its own speed :: And if the fraud team repairs a bug, it moves its bookmark back and reads the month again. This is a **log**, and Kafka is the best-known one {kafka}.
+- Nobody would know any more which message is the next one to read :: Each reader knows its own position.
+- The disk would be full within hours, and the queue would stop :: Old entries are deleted by age or size. A week of orders is not much.
+::
+
+It is almost embarrassingly simple: a file you append to, and readers who each remember a number, the **offset**. All the consumers together cost the broker barely more than one, because it keeps no notes on who has read what.
+
+## Order, or speed
+
+One file on one machine has a limit. So a topic is split into **partitions**. Each message goes to one of them by its key.
+
+::sim log
+
+::ask partition-order
+An order goes through *placed*, *paid*, *shipped*. A consumer sometimes sees *shipped* before *paid*. What was the mistake?
+- Kafka does not preserve order. For that, you need another kind of broker :: It does, inside a partition.
++ The three events had different keys, or none, and landed in different partitions :: Use the order's id as the key. Everything about one order then lies in one partition, in sequence.
+- There were too many consumers, and they overtook each other while working :: One partition goes to only one consumer in a group, so that cannot mix them.
+::
+
+::ask partition-order
+A topic has 6 partitions. The consumer group is too slow with 6 instances. You start 6 more. What changes?
+- Twice the speed :: There is nothing for them to read.
++ Nothing. Six sit idle :: Partitions set the ceiling. Choose some more than you need today, because adding them later sends keys to new partitions and breaks their order.
+- Messages are handled twice :: The group makes sure of the opposite.
+::
+
+## Queue or log?
+
+::table
+| queue (RabbitMQ) | log (Kafka)
+a message is for | one worker | everyone who cares
+after reading | gone | stays until it expires
+a slow message | others overtake it | blocks its partition
+replay | no | yes
+suits | jobs | events, streams, copying data
+::
+
+::task partitioner
+::mission three-lanes
+
+::card log
+What is the difference between a queue and a log?
+= A queue hands each message to one consumer and deletes it. A log keeps messages, and each reader has its own position.
+::
+::card partition-order
+Where does Kafka guarantee order?
+= Within one partition. Give events that must stay in order the same key.
+::
+::card partition-order
+What limits the parallelism of a consumer group?
+= The number of partitions.
+::
+
+=== lesson outbox
+title: Two places, one truth
+strand: 9
+min: 9
+teaches: dual-write, outbox
+goal: Update a database and tell the world, without the two ever disagreeing.
+---
+::code python
+db.save(order)
+broker.publish("order-placed", order)
+::
+
+Two innocent lines. Look at the gap between them.
+
+::sim outbox
+
+::ask dual-write
+Somebody proposes to swap the lines: publish first, then save. Better?
+- Yes, now no event is lost :: Now there can be an event for an order that was never saved.
++ No. It only changes which lie gets told :: The warehouse packs an order that does not exist.
+- Yes, if both are inside try/except :: The process may die. No `except` runs then.
+::
+
+It is the same with a database and a cache, a database and a search index, two services. If you write to two systems without a shared transaction, then some day they will disagree, and nothing will report it.
+
+The way out is to write to **one** system. In the same transaction as the order, insert a row into a table named `outbox`. A small process reads that table and publishes.
+
+::code sql
+BEGIN;
+INSERT INTO orders …;
+INSERT INTO outbox (id, topic, payload) VALUES ('m-81', 'order-placed', '{…}');
+COMMIT;
+::
+
+::ask outbox
+The relay publishes a row and crashes before it marks it as sent. What follows?
+- The event is lost :: It is still in the table.
++ It is published a second time :: So the promise is *at least once*, and consumers recognise repeats by the id. Now you see why this lesson came after [the last one](doc:delivery).
+- The order is rolled back :: It was committed long ago.
+::
+
+You already have a list of every change, by the way: the write-ahead log. **Change data capture** reads that and publishes it, with no outbox table and no change to your code. Debezium does so for PostgreSQL and MySQL. The price: your consumers now see your *tables* and not your *events*, so a renamed column breaks a stranger.
+
+::note principle
+Pick one system as the source of truth. Derive all others from it, by a process that can fall behind but cannot skip.
+::
+
+::note covise
+Set **Delivery** to `outbox` on a service's connection to its broker, and publish with `session=session`. The message row joins your transaction.
+::
+
+::task outbox-relay
+
+::card dual-write
+Why is “save to the database, then publish” unsafe?
+= The process can die in between. Then the order exists and nobody is ever told.
+::
+::card outbox
+How does an outbox solve it?
+= The message is saved in the same transaction as the data. A relay publishes it later, at least once.
+::
+::card outbox
+Outbox or change data capture: what is the difference for consumers?
+= An outbox sends events you designed. Change capture exposes your tables, and so ties others to your schema.
+::
+
+=== lesson events
+title: Something happened
+strand: 9
+min: 9
+teaches: event-driven, event-sourcing
+goal: Decide when to announce and when to ask.
+---
+There are two ways to say it. “Warehouse, ship order 81!” is a **command**. It has one recipient and expects to be obeyed. “Order 81 was placed” is an **event**. It is a fact, and whoever cares may act on it.
+
+::arch
+# The order service knows everyone, calls everyone, and fails with everyone.
+o fastapi-service 1,0 orders
+m fastapi-service 0,1.4 mail
+w fastapi-service 1,1.4 warehouse
+f fastapi-service 2,1.4 fraud
+o -> m
+o -> w
+o -> f
+# It announces. It does not know who listens, and a new listener needs no change here.
+o fastapi-service 1,0 orders
+k kafka 1,1 order-placed
+m worker 0,2 mail
+w worker 1,2 warehouse
+f worker 2,2 fraud
+o -> k
+m -> k
+w -> k
+f -> k
+::
+
+::ask event-driven
+What did you lose with the second picture?
++ Nowhere is it written what happens when an order is placed :: You have to ask every service. When it does not work, you go looking.
++ You cannot tell the user that the warehouse has agreed :: You only know that you announced it.
+- Speed: the detour through the broker makes the answer to the user slower :: Usually the answer to the user comes sooner.
+::
+
+::note debate
+**Choreography**, where everyone reacts, or **orchestration**, where one service directs the steps? Events suit loose, optional reactions. For a process with an order, an owner and a “what if it fails”, a conductor is easier to understand and to repair. That is why sagas often have one.
+::
+
+## The history is the truth
+
+An account balance says €120. How did it come to that? In most systems nobody can tell. An accountant would be horrified: they never erase, they add a line.
+
+**Event sourcing** does it their way. You store *deposited 200*, *withdrew 80*, and compute the balance.
+
+::run
+events = [("deposited", 200), ("withdrew", 80), ("deposited", 50), ("withdrew", 30)]
+def balance(history):
+    total = 0
+    for kind, amount in history:
+        total += amount if kind == "deposited" else -amount
+    return total
+print("now:", balance(events))
+print("after two events:", balance(events[:2]))
+::
+
+::ask event-sourcing
+What does it cost?
++ Events live for ever, so your code must read the shapes from five years ago :: Versioning becomes a permanent duty.
++ Every screen needs a read model computed from the events, a little behind :: You cannot simply query “all accounts below zero”.
++ Deleting a person's data is hard when history must not change :: A common way out is to encrypt it with a key per person and throw the key away.
+- You can no longer know the current state of anything without asking all of the other services :: You can compute it. Snapshots keep that quick.
+::
+
+::note heuristic
+Use event sourcing where the history *is* the business: money, stock, medical records. Elsewhere, an ordinary table and an audit log are usually wiser. You can publish events without storing your data as events.
+::
+
+::card event-driven
+What is the difference between a command and an event?
+= A command tells someone to do something. An event states what happened, without knowing who listens.
+::
+::card event-sourcing
+What is the source of truth in event sourcing?
+= The sequence of events. Current state is computed from it.
+::
+::card event-driven
+What does event-driven design make harder?
+= Seeing the whole process, and knowing whether all of it has finished.
+::
+
+=== lesson streams
+title: The river does not end
+strand: 9
+min: 9
+teaches: stream-processing, event-time
+goal: Count things per minute when the minutes arrive late.
+---
+“How many rides were ordered in each minute?” In a finished file it is easy. In a stream that never ends, the question hides a trap.
+
+A phone goes into a tunnel at 12:00:50. The ride it ordered then reaches you at 12:03.
+
+::ask event-time
+In which minute does it belong?
+- 12:03, when it arrived :: Then your chart shows how good the mobile network is, not how many rides there were. And a replay of the day gives different numbers.
++ 12:00, when it happened :: That is **event time**. Your count for 12:00 was finished three minutes ago, and now it is wrong.
+- It should be dropped. It is late :: Sometimes. Someone should decide that on purpose.
+::
+
+So when is a minute complete? You can never be sure. You make a claim: “I believe I have seen everything up to 12:02”. That claim is a **watermark**. When it passes the end of a window, you publish the result {dataflow}.
+
+::ask event-time
+You set the watermark 10 minutes behind. What did you trade?
++ Results are more complete, and they come 10 minutes later :: That is the whole bargain: complete, soon, cheap. You get two.
+- Less memory is needed, since windows are closed sooner :: It rises, since more windows stay open.
+- Nothing can arrive late any more, so that all results are final :: Something always does.
+::
+
+The Dataflow paper's advice is to stop hoping for completeness. Give an **early** result, one **on time**, and **corrections** as late things come in. That needs a receiver who can handle corrections, and so the rule from before returns: overwrite by key, do not add.
+
+## Remembering through a crash
+
+A stream job holds counters in memory. It crashes. Read everything again since January? No: it saves its counters *together with its position in the log*, now and then. That is a **checkpoint**. After a crash it loads both and continues from there. Whatever happened since is computed again, with the same result.
+
+::ask stream-processing
+A job saves its counters every minute and its log position every ten seconds, separately. It crashes. What is wrong afterwards?
+- Nothing. Both were saved, so it goes on from where it was :: The two do not match.
++ Events between the two savings are missing from the counters :: The position says “done up to here”, the counters are older. State and position must be saved as one.
+- Everything since the last minute is counted twice :: That would be the case if the position were the older one.
+::
+
+::task tumbling-window
+
+::card event-time
+What is the difference between event time and processing time?
+= When it happened, against when you heard of it. Results by event time stay the same on replay.
+::
+::card event-time
+What is a watermark?
+= A claim that all events up to a certain time have probably arrived, so that a window can be closed.
+::
+::card stream-processing
+What must a stream job save together in a checkpoint?
+= Its state and its position in the input, as one unit.
+::
