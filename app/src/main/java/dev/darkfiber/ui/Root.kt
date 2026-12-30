@@ -54,7 +54,7 @@ fun strandOf(a: AppState, r: Route): Strand = when (r) { is Route.Read -> strand
 
 @Composable private fun Tabs(a: AppState, r: Route) { val k = if (r == Route.Map) inkFor(strand(8), true) else LocalInk.current; val bg = if (r == Route.Map) Color(0xFF0B0B0C) else k.paper
     Column(Modifier.fillMaxWidth().background(bg)) { Hair(color = k.hair); Row(Modifier.navigationBarsPadding().fillMaxWidth().height(58.dp).padding(horizontal = 8.dp)) { for ((t, n) in Route.tabs) { val on = t == r
-        Box(Modifier.weight(1f).fillMaxHeight().tap(n, Role.Tab) { if (t == Route.Canvas) a.nav.go(t) else a.nav.tab(t) }.semantics { selected = on }.drawBehind { if (on) drawRect(k.ink, Offset(size.width * .2f, 0f), Size(size.width * .6f, 4.dp.toPx())) }, Alignment.Center) { T(n, (if (on) Type.strong else Type.ui).copy(fontSize = capped(15f, 1.1f)), if (on) k.ink else k.soft, max = 1) } } } } }
+        Box(Modifier.weight(n.length + 3f).fillMaxHeight().tap(n, Role.Tab) { if (t == Route.Canvas) a.nav.go(t) else a.nav.tab(t) }.semantics { selected = on }.drawBehind { if (on) drawRect(k.ink, Offset(size.width * .2f, 0f), Size(size.width * .6f, 4.dp.toPx())) }, Alignment.Center) { T(n, (if (on) Type.strong else Type.ui).copy(fontSize = capped(15f, 1f)), if (on) k.ink else k.soft, max = 1) } } } } }
 
 @Composable private fun Screen(a: AppState, r: Route) { when (r) {
     Route.Book -> BookScreen(a); Route.Canvas -> CanvasScreen(a); is Route.Node -> NodeScreen(a, r.type); is Route.Joined -> JoinedScreen(a, r.from, r.to)
